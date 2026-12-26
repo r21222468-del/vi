@@ -1,0 +1,34 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidProjectId(projectId) {
+      return projectId.matches('^[a-zA-Z0-9_\\-]+$') && projectId.size() <= 128;
+    }
+
+    function isAllowedDocumentType() {
+      return request.resource.contentType.matches(
+        'application/pdf|application/vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|spreadsheetml\\.sheet|presentationml\\.presentation)|application/vnd\\.ms-(excel|powerpoint)|application/msword|text/(plain|csv|markdown)|image/(png|jpeg|webp)'
+      );
+    }
+
+    match /projects/{projectId}/documents/{docId}/{fileName} {
+      allow read: if isSignedIn() && isValidProjectId(projectId);
+      allow create: if isSignedIn()
+        && isValidProjectId(projectId)
+        && request.resource.size > 0
+        && request.resource.size <= 25 * 1024 * 1024
+        && isAllowedDocumentType();
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidProjectId(projectId);
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

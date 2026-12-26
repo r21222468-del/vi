@@ -1,0 +1,6 @@
+{
+  "name": "MedTravel Intelligence",
+  "description": "Collaborative medical tourism startup research, financial validation, hospital CRM, and investor reporting platform backed by Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

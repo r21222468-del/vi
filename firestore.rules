@@ -1,0 +1,870 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidOptionalNumber(data, key) {
+      return !(key in data) || (data[key] is number);
+    }
+
+    function isValidWeekId(id) {
+      return id is string && id.size() == 8 && id.matches('^[0-9]{4}-W[0-9]{2}$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isSignedIn() && request.auth.token.email == 'r21222468@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function memberPath(uid) {
+      return /databases/$(database)/documents/teamMembers/$(uid);
+    }
+
+    function hasMemberDoc() {
+      return exists(memberPath(request.auth.uid));
+    }
+
+    function myRole() {
+      return isBootstrappedAdmin()
+        ? 'founder_1'
+        : (hasMemberDoc() && get(memberPath(request.auth.uid)).data.status == 'active'
+            ? get(memberPath(request.auth.uid)).data.role
+            : 'none');
+    }
+
+    function isActiveMember() {
+      return isSignedIn() && (isBootstrappedAdmin() || (hasMemberDoc() && get(memberPath(request.auth.uid)).data.status == 'active' && get(memberPath(request.auth.uid)).data.role != 'pending'));
+    }
+
+    function isFounder1() {
+      return isSignedIn() && myRole() == 'founder_1';
+    }
+
+    function isFounder() {
+      return isSignedIn() && (myRole() == 'founder_1' || myRole() == 'founder_2');
+    }
+
+    function canEditFinancials() {
+      return isSignedIn() && (myRole() == 'founder_1' || myRole() == 'founder_2' || myRole() == 'co_founder');
+    }
+
+    function canEditResearch() {
+      return isSignedIn() && (myRole() == 'founder_1' || myRole() == 'founder_2' || myRole() == 'co_founder' || myRole() == 'researcher');
+    }
+
+    function projectExists(projectId) {
+      return exists(/databases/$(database)/documents/projects/$(projectId));
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'joinedAt', 'lastLoginAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'status', 'responsibilities', 'joinedAt', 'lastLoginAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isValidOptionalString(data, 'photoURL', 500)
+        && data.role in ['founder_1', 'founder_2', 'co_founder', 'researcher', 'investor', 'pending']
+        && data.status in ['active', 'deactivated']
+        && isValidOptionalString(data, 'responsibilities', 400)
+        && data.joinedAt is timestamp
+        && data.lastLoginAt is timestamp;
+    }
+
+    function isValidTeamMember(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'status', 'joinedAt', 'lastLoginAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'status', 'responsibilities', 'photoURL', 'joinedAt', 'lastLoginAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['founder_1', 'founder_2', 'co_founder', 'researcher', 'investor', 'pending']
+        && data.status in ['active', 'deactivated']
+        && isValidOptionalString(data, 'responsibilities', 400)
+        && isValidOptionalString(data, 'photoURL', 500)
+        && data.joinedAt is timestamp
+        && data.lastLoginAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['email', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'role', 'responsibilities', 'status', 'invitedBy', 'createdAt', 'updatedAt'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.role in ['founder_1', 'founder_2', 'co_founder', 'researcher', 'investor']
+        && isValidOptionalString(data, 'responsibilities', 400)
+        && data.status in ['invited', 'accepted', 'revoked']
+        && isValidId(data.invitedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['name', 'ownerId', 'investorVisibility', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'description', 'ownerId', 'targetMarkets', 'investorVisibility', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && isValidOptionalString(data, 'description', 600)
+        && isValidId(data.ownerId)
+        && isValidOptionalString(data, 'targetMarkets', 300)
+        && data.investorVisibility is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFinancialAssumption(data, projectId) {
+      return data.keys().hasAll([
+          'projectId', 'scenario', 'qualifiedLeadsPerMonth', 'bookingConversionPct',
+          'treatmentCompletionPct', 'coordinationFeeUsd', 'directVariableCostUsd',
+          'marketingCostPerLeadUsd', 'fixedOverheadPerMonthUsd', 'updatedBy', 'updatedByName', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'scenario', 'qualifiedLeadsPerMonth', 'bookingConversionPct',
+          'treatmentCompletionPct', 'coordinationFeeUsd', 'directVariableCostUsd',
+          'marketingCostPerLeadUsd', 'fixedOverheadPerMonthUsd', 'notes', 'updatedBy', 'updatedByName', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.scenario in ['conservative', 'base', 'optimistic']
+        && data.qualifiedLeadsPerMonth is number && data.qualifiedLeadsPerMonth >= 0 && data.qualifiedLeadsPerMonth <= 1000000
+        && data.bookingConversionPct is number && data.bookingConversionPct >= 0 && data.bookingConversionPct <= 100
+        && data.treatmentCompletionPct is number && data.treatmentCompletionPct >= 0 && data.treatmentCompletionPct <= 100
+        && data.coordinationFeeUsd is number && data.coordinationFeeUsd >= 0 && data.coordinationFeeUsd <= 1000000
+        && data.directVariableCostUsd is number && data.directVariableCostUsd >= 0 && data.directVariableCostUsd <= 1000000
+        && data.marketingCostPerLeadUsd is number && data.marketingCostPerLeadUsd >= 0 && data.marketingCostPerLeadUsd <= 100000
+        && data.fixedOverheadPerMonthUsd is number && data.fixedOverheadPerMonthUsd >= 0 && data.fixedOverheadPerMonthUsd <= 10000000
+        && isValidOptionalString(data, 'notes', 1000)
+        && data.updatedBy == request.auth.uid
+        && data.updatedByName is string && data.updatedByName.size() <= 120
+        && data.updatedAt == request.time;
+    }
+
+    function isValidWeeklyMetric(data, projectId, weekId) {
+      return data.keys().hasAll([
+          'projectId', 'reportingWeek', 'newEnquiries', 'qualifiedLeads', 'providerQuotesRequested',
+          'bookingsConfirmed', 'treatmentsCompleted', 'actualRevenueUsd', 'marketingSpendUsd',
+          'createdBy', 'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'reportingWeek', 'country', 'treatmentCategory', 'newEnquiries', 'qualifiedLeads',
+          'providerQuotesRequested', 'bookingsConfirmed', 'treatmentsCompleted', 'actualRevenueUsd',
+          'marketingSpendUsd', 'notes', 'createdBy', 'updatedBy', 'updatedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.reportingWeek == weekId
+        && isValidWeekId(data.reportingWeek)
+        && isValidOptionalString(data, 'country', 80)
+        && isValidOptionalString(data, 'treatmentCategory', 80)
+        && data.newEnquiries is number && data.newEnquiries >= 0
+        && data.qualifiedLeads is number && data.qualifiedLeads >= 0
+        && data.providerQuotesRequested is number && data.providerQuotesRequested >= 0
+        && data.bookingsConfirmed is number && data.bookingsConfirmed >= 0
+        && data.treatmentsCompleted is number && data.treatmentsCompleted >= 0
+        && data.actualRevenueUsd is number && data.actualRevenueUsd >= 0
+        && data.marketingSpendUsd is number && data.marketingSpendUsd >= 0
+        && isValidOptionalString(data, 'notes', 2000)
+        && isValidId(data.createdBy)
+        && data.updatedBy == request.auth.uid
+        && data.updatedByName is string && data.updatedByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidResearchEntry(data, projectId) {
+      return data.keys().hasAll([
+          'projectId', 'title', 'category', 'country', 'confidenceRating',
+          'researcherUid', 'researcherName', 'reviewStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'title', 'category', 'country', 'description', 'findings',
+          'sourceUrl', 'sourcePublicationDate', 'retrievalDate', 'evidenceType',
+          'confidenceRating', 'researcherUid', 'researcherName', 'reviewStatus',
+          'supportingDocIds', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && isValidOptionalString(data, 'description', 2000)
+        && isValidOptionalString(data, 'findings', 6000)
+        && isValidOptionalString(data, 'sourceUrl', 500)
+        && isValidOptionalString(data, 'sourcePublicationDate', 40)
+        && isValidOptionalString(data, 'retrievalDate', 40)
+        && isValidOptionalString(data, 'evidenceType', 60)
+        && data.confidenceRating in ['Low', 'Medium', 'High']
+        && isValidId(data.researcherUid)
+        && data.researcherName is string && data.researcherName.size() <= 120
+        && data.reviewStatus in ['Not started', 'In progress', 'Awaiting evidence', 'Under review', 'Validated', 'Rejected']
+        && (!('supportingDocIds' in data) || (data.supportingDocIds is list && data.supportingDocIds.size() <= 10 && (data.supportingDocIds.size() == 0 || data.supportingDocIds[0] is string)))
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidResearchSource(data, projectId) {
+      return data.keys().hasAll([
+          'projectId', 'title', 'sourceUrl', 'category', 'confidenceRating',
+          'verificationStatus', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'title', 'sourceUrl', 'publisher', 'retrievalDate', 'extractedContent',
+          'category', 'citation', 'confidenceRating', 'verificationStatus',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.sourceUrl is string && data.sourceUrl.size() <= 500
+        && isValidOptionalString(data, 'publisher', 160)
+        && isValidOptionalString(data, 'retrievalDate', 40)
+        && isValidOptionalString(data, 'extractedContent', 8000)
+        && data.category is string && data.category.size() <= 80
+        && isValidOptionalString(data, 'citation', 600)
+        && data.confidenceRating in ['Low', 'Medium', 'High']
+        && data.verificationStatus in ['Pending', 'Approved', 'Rejected']
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCompetitor(data, projectId) {
+      return data.keys().hasAll(['projectId', 'companyName', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'projectId', 'companyName', 'website', 'headquarters', 'targetMarkets', 'services',
+          'businessModel', 'hospitalNetwork', 'estimatedPricing', 'publicFunding', 'publicRevenue',
+          'marketingChannels', 'strengths', 'weaknesses', 'sourceCitations', 'lastResearchDate',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 160
+        && isValidOptionalString(data, 'website', 300)
+        && isValidOptionalString(data, 'headquarters', 160)
+        && isValidOptionalString(data, 'targetMarkets', 400)
+        && isValidOptionalString(data, 'services', 1000)
+        && isValidOptionalString(data, 'businessModel', 500)
+        && isValidOptionalString(data, 'hospitalNetwork', 400)
+        && isValidOptionalString(data, 'estimatedPricing', 400)
+        && isValidOptionalString(data, 'publicFunding', 400)
+        && isValidOptionalString(data, 'publicRevenue', 400)
+        && isValidOptionalString(data, 'marketingChannels', 400)
+        && isValidOptionalString(data, 'strengths', 1500)
+        && isValidOptionalString(data, 'weaknesses', 1500)
+        && isValidOptionalString(data, 'sourceCitations', 2000)
+        && isValidOptionalString(data, 'lastResearchDate', 40)
+        && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidProvider(data, projectId) {
+      return data.keys().hasAll(['projectId', 'name', 'city', 'partnershipStatus', 'updatedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'projectId', 'name', 'city', 'specialties', 'website', 'publishedContact',
+          'partnershipContact', 'partnershipStatus', 'pricingInfo', 'leadAcceptanceProcess',
+          'partnershipModel', 'assignedMemberUid', 'assignedMemberName', 'source',
+          'followUpDate', 'internalNotes', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 100
+        && isValidOptionalString(data, 'specialties', 500)
+        && isValidOptionalString(data, 'website', 300)
+        && isValidOptionalString(data, 'publishedContact', 300)
+        && isValidOptionalString(data, 'partnershipContact', 200)
+        && data.partnershipStatus in ['Discovered', 'Researched', 'Contacted', 'Meeting scheduled', 'Negotiating', 'Partnered', 'Rejected']
+        && isValidOptionalString(data, 'pricingInfo', 600)
+        && isValidOptionalString(data, 'leadAcceptanceProcess', 600)
+        && isValidOptionalString(data, 'partnershipModel', 300)
+        && isValidOptionalString(data, 'assignedMemberUid', 128)
+        && isValidOptionalString(data, 'assignedMemberName', 120)
+        && isValidOptionalString(data, 'source', 300)
+        && isValidOptionalString(data, 'followUpDate', 40)
+        && isValidOptionalString(data, 'internalNotes', 2500)
+        && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidDocument(data, projectId) {
+      return data.keys().hasAll([
+          'projectId', 'fileName', 'storagePath', 'downloadUrl', 'contentType', 'sizeBytes',
+          'category', 'uploadedBy', 'uploadedByName', 'version', 'accessScope', 'reviewStatus',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'fileName', 'storagePath', 'downloadUrl', 'contentType', 'sizeBytes',
+          'category', 'description', 'uploadedBy', 'uploadedByName', 'version', 'relatedResearchId',
+          'accessScope', 'reviewStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 260
+        && data.storagePath is string && data.storagePath.size() <= 500
+        && data.downloadUrl is string && data.downloadUrl.size() <= 1000
+        && data.contentType is string && data.contentType.size() <= 150
+        && data.sizeBytes is number && data.sizeBytes > 0 && data.sizeBytes <= 26214400
+        && data.category is string && data.category.size() <= 80
+        && isValidOptionalString(data, 'description', 1000)
+        && isValidId(data.uploadedBy)
+        && data.uploadedByName is string && data.uploadedByName.size() <= 120
+        && data.version is number && data.version >= 1
+        && isValidOptionalString(data, 'relatedResearchId', 128)
+        && data.accessScope in ['team', 'founders', 'investor']
+        && data.reviewStatus in ['Draft', 'Under review', 'Approved', 'Archived']
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTask(data, projectId) {
+      return data.keys().hasAll(['projectId', 'title', 'priority', 'status', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'projectId', 'title', 'description', 'assigneeUid', 'assigneeName', 'priority',
+          'status', 'dueDate', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isValidOptionalString(data, 'description', 1500)
+        && isValidOptionalString(data, 'assigneeUid', 128)
+        && isValidOptionalString(data, 'assigneeName', 120)
+        && data.priority in ['Low', 'Medium', 'High']
+        && data.status in ['Todo', 'In Progress', 'In Review', 'Done']
+        && isValidOptionalString(data, 'dueDate', 40)
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidComment(data, projectId) {
+      return data.keys().hasAll(['projectId', 'targetType', 'targetId', 'body', 'authorUid', 'authorName', 'authorRole', 'createdAt'])
+        && data.keys().hasOnly(['projectId', 'targetType', 'targetId', 'body', 'authorUid', 'authorName', 'authorRole', 'createdAt'])
+        && data.projectId == projectId
+        && data.targetType in ['research', 'document', 'competitor', 'provider', 'agent', 'task']
+        && isValidId(data.targetId)
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 2000
+        && data.authorUid == request.auth.uid
+        && data.authorName is string && data.authorName.size() <= 120
+        && data.authorRole is string && data.authorRole.size() <= 40
+        && data.createdAt == request.time;
+    }
+
+    function isValidNotification(data, projectId) {
+      return data.keys().hasAll(['projectId', 'recipientUid', 'message', 'actorName', 'read', 'createdAt'])
+        && data.keys().hasOnly(['projectId', 'recipientUid', 'message', 'actorName', 'read', 'createdAt'])
+        && data.projectId == projectId
+        && isValidId(data.recipientUid)
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 300
+        && data.actorName is string && data.actorName.size() <= 120
+        && data.read is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidActivityLog(data, projectId) {
+      return data.keys().hasAll(['projectId', 'actorUid', 'actorName', 'actorRole', 'action', 'recordType', 'recordName', 'createdAt'])
+        && data.keys().hasOnly(['projectId', 'actorUid', 'actorName', 'actorRole', 'action', 'recordType', 'recordName', 'previousValue', 'newValue', 'createdAt'])
+        && data.projectId == projectId
+        && data.actorUid == request.auth.uid
+        && data.actorName is string && data.actorName.size() <= 120
+        && data.actorRole is string && data.actorRole.size() <= 40
+        && data.action is string && data.action.size() <= 120
+        && data.recordType is string && data.recordType.size() <= 60
+        && data.recordName is string && data.recordName.size() <= 200
+        && isValidOptionalString(data, 'previousValue', 1000)
+        && isValidOptionalString(data, 'newValue', 1000)
+        && data.createdAt == request.time;
+    }
+
+    function isValidAgentAnalysis(data, projectId) {
+      return data.keys().hasAll([
+          'projectId', 'agentKey', 'agentTitle', 'findings', 'evidenceAndCitations',
+          'assumptions', 'risks', 'recommendation', 'founderQuestions',
+          'reviewStatus', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'agentKey', 'agentTitle', 'promptContext', 'findings',
+          'evidenceAndCitations', 'assumptions', 'risks', 'recommendation',
+          'founderQuestions', 'founderChallengeNotes', 'reviewStatus',
+          'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.agentKey in ['investor', 'customer', 'hospital_partner', 'competitor', 'financial_risk']
+        && data.agentTitle is string && data.agentTitle.size() <= 120
+        && isValidOptionalString(data, 'promptContext', 3000)
+        && data.findings is string && data.findings.size() <= 6000
+        && data.evidenceAndCitations is string && data.evidenceAndCitations.size() <= 4000
+        && data.assumptions is string && data.assumptions.size() <= 3000
+        && data.risks is string && data.risks.size() <= 3000
+        && data.recommendation is string && data.recommendation.size() <= 2500
+        && data.founderQuestions is string && data.founderQuestions.size() <= 3000
+        && isValidOptionalString(data, 'founderChallengeNotes', 2500)
+        && data.reviewStatus in ['Draft', 'Challenged', 'Approved', 'Rejected']
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidInvestorReport(data, projectId) {
+      return data.keys().hasAll(['projectId', 'title', 'published', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'projectId', 'title', 'summary', 'problemStatement', 'marketOpportunity',
+          'competitiveLandscape', 'businessModel', 'capitalRequirements',
+          'outstandingQuestions', 'published', 'createdBy', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isValidOptionalString(data, 'summary', 3000)
+        && isValidOptionalString(data, 'problemStatement', 2500)
+        && isValidOptionalString(data, 'marketOpportunity', 2500)
+        && isValidOptionalString(data, 'competitiveLandscape', 2500)
+        && isValidOptionalString(data, 'businessModel', 2500)
+        && isValidOptionalString(data, 'capitalRequirements', 2000)
+        && isValidOptionalString(data, 'outstandingQuestions', 2000)
+        && data.published is bool
+        && isValidId(data.createdBy)
+        && data.createdByName is string && data.createdByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidRiskEntry(data, projectId) {
+      return data.keys().hasAll([
+          'projectId', 'domain', 'country', 'title', 'likelihood', 'impact',
+          'verificationStatus', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'domain', 'country', 'title', 'description', 'likelihood', 'impact',
+          'mitigationPlan', 'sourceCitation', 'verificationStatus', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 120
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 80
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isValidOptionalString(data, 'description', 2500)
+        && data.likelihood in ['Low', 'Medium', 'High']
+        && data.impact in ['Low', 'Medium', 'High']
+        && isValidOptionalString(data, 'mitigationPlan', 2500)
+        && isValidOptionalString(data, 'sourceCitation', 1000)
+        && data.verificationStatus in ['Unverified', 'Under legal review', 'Verified with source']
+        && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    // --- Collection Rules ---
+
+    // Private User Profiles (PII Isolated)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isFounder());
+      allow list: if isSignedIn() && (isFounder() || existing().uid == request.auth.uid);
+      allow create: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().joinedAt == request.time
+        && incoming().lastLoginAt == request.time
+        && (
+          (isBootstrappedAdmin() && isOwner(userId) && incoming().role == 'founder_1' && incoming().status == 'active') ||
+          (isOwner(userId) && incoming().role == 'pending' && incoming().status == 'active' && incoming().email == request.auth.token.email) ||
+          isFounder1()
+        );
+      allow update: if isValidId(userId)
+        && isSignedIn()
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().joinedAt == existing().joinedAt
+        && incoming().lastLoginAt == request.time
+        && (
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'responsibilities', 'lastLoginAt']) && incoming().role == existing().role && incoming().status == existing().status && incoming().email == existing().email) ||
+          (isFounder1() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'responsibilities', 'displayName', 'photoURL', 'lastLoginAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Project Team Directory (Non-PII)
+    match /teamMembers/{memberId} {
+      allow get: if isValidId(memberId) && (isOwner(memberId) || isActiveMember());
+      allow list: if isSignedIn() && (isActiveMember() || existing().uid == request.auth.uid);
+      allow create: if isValidId(memberId)
+        && isSignedIn()
+        && isValidTeamMember(incoming())
+        && incoming().uid == memberId
+        && incoming().joinedAt == request.time
+        && incoming().lastLoginAt == request.time
+        && (
+          (isBootstrappedAdmin() && isOwner(memberId) && incoming().role == 'founder_1' && incoming().status == 'active') ||
+          (isOwner(memberId) && incoming().role == 'pending' && incoming().status == 'active') ||
+          isFounder1()
+        );
+      allow update: if isValidId(memberId)
+        && isSignedIn()
+        && isValidTeamMember(incoming())
+        && incoming().uid == existing().uid
+        && incoming().joinedAt == existing().joinedAt
+        && incoming().lastLoginAt == request.time
+        && (
+          (isOwner(memberId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'responsibilities', 'lastLoginAt']) && incoming().role == existing().role && incoming().status == existing().status) ||
+          (isFounder1() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'responsibilities', 'displayName', 'photoURL', 'lastLoginAt']))
+        );
+      allow delete: if false;
+    }
+
+    // Team Invites (Founder 1 managed)
+    match /invites/{inviteId} {
+      allow get: if isValidId(inviteId) && isFounder();
+      allow list: if isFounder();
+      allow create: if isValidId(inviteId)
+        && isFounder1()
+        && isValidInvite(incoming())
+        && incoming().invitedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteId)
+        && isFounder1()
+        && isValidInvite(incoming())
+        && incoming().invitedBy == existing().invitedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'responsibilities', 'status', 'updatedAt']);
+      allow delete: if isValidId(inviteId) && isFounder1();
+    }
+
+    // Workspace Project Root
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isActiveMember();
+      allow list: if isActiveMember() && existing().ownerId is string;
+      allow create: if isValidId(projectId)
+        && isFounder1()
+        && isValidProject(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(projectId)
+        && isFounder1()
+        && isValidProject(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'targetMarkets', 'investorVisibility', 'updatedAt']);
+      allow delete: if false;
+
+      // Financial Assumptions
+      match /financialAssumptions/{scenarioId} {
+        allow get: if isValidId(projectId) && isValidId(scenarioId) && isActiveMember();
+        allow list: if isActiveMember() && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(scenarioId)
+          && canEditFinancials()
+          && isValidFinancialAssumption(incoming(), projectId)
+          && incoming().scenario == scenarioId
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(scenarioId)
+          && canEditFinancials()
+          && isValidFinancialAssumption(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().scenario == existing().scenario
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'qualifiedLeadsPerMonth', 'bookingConversionPct', 'treatmentCompletionPct',
+            'coordinationFeeUsd', 'directVariableCostUsd', 'marketingCostPerLeadUsd',
+            'fixedOverheadPerMonthUsd', 'notes', 'updatedBy', 'updatedByName', 'updatedAt'
+          ]);
+        allow delete: if false;
+      }
+
+      // Weekly Operating Metrics (keyed by ISO week to prevent duplicates)
+      match /weeklyMetrics/{weekId} {
+        allow get: if isValidId(projectId) && isValidWeekId(weekId) && isActiveMember();
+        allow list: if isActiveMember() && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidWeekId(weekId)
+          && canEditFinancials()
+          && isValidWeeklyMetric(incoming(), projectId, weekId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidWeekId(weekId)
+          && canEditFinancials()
+          && isValidWeeklyMetric(incoming(), projectId, weekId)
+          && incoming().projectId == existing().projectId
+          && incoming().reportingWeek == existing().reportingWeek
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'country', 'treatmentCategory', 'newEnquiries', 'qualifiedLeads', 'providerQuotesRequested',
+            'bookingsConfirmed', 'treatmentsCompleted', 'actualRevenueUsd', 'marketingSpendUsd',
+            'notes', 'updatedBy', 'updatedByName', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidWeekId(weekId) && isFounder();
+      }
+
+      // Research Entries
+      match /researchEntries/{entryId} {
+        allow get: if isValidId(projectId) && isValidId(entryId) && isActiveMember();
+        allow list: if isActiveMember() && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(entryId)
+          && canEditResearch()
+          && isValidResearchEntry(incoming(), projectId)
+          && incoming().researcherUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(entryId)
+          && canEditResearch()
+          && isValidResearchEntry(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'country', 'description', 'findings', 'sourceUrl',
+            'sourcePublicationDate', 'retrievalDate', 'evidenceType', 'confidenceRating',
+            'reviewStatus', 'supportingDocIds', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(entryId) && isFounder();
+      }
+
+      // Firecrawl Extraction Queue
+      match /researchSources/{sourceId} {
+        allow get: if isValidId(projectId) && isValidId(sourceId) && isActiveMember() && myRole() != 'investor';
+        allow list: if isActiveMember() && myRole() != 'investor' && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(sourceId)
+          && canEditResearch()
+          && isValidResearchSource(incoming(), projectId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(sourceId)
+          && isFounder()
+          && isValidResearchSource(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'verificationStatus', 'category', 'confidenceRating', 'citation', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(sourceId) && isFounder();
+      }
+
+      // Competitor Profiles
+      match /competitorProfiles/{competitorId} {
+        allow get: if isValidId(projectId) && isValidId(competitorId) && isActiveMember();
+        allow list: if isActiveMember() && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(competitorId)
+          && canEditResearch()
+          && isValidCompetitor(incoming(), projectId)
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(competitorId)
+          && canEditResearch()
+          && isValidCompetitor(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'companyName', 'website', 'headquarters', 'targetMarkets', 'services',
+            'businessModel', 'hospitalNetwork', 'estimatedPricing', 'publicFunding', 'publicRevenue',
+            'marketingChannels', 'strengths', 'weaknesses', 'sourceCitations', 'lastResearchDate',
+            'updatedBy', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(competitorId) && isFounder();
+      }
+
+      // Hospital & Provider CRM
+      match /providerProfiles/{providerId} {
+        allow get: if isValidId(projectId) && isValidId(providerId) && isActiveMember() && myRole() != 'investor';
+        allow list: if isActiveMember() && myRole() != 'investor' && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(providerId)
+          && canEditResearch()
+          && isValidProvider(incoming(), projectId)
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(providerId)
+          && canEditResearch()
+          && isValidProvider(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'city', 'specialties', 'website', 'publishedContact', 'partnershipContact',
+            'partnershipStatus', 'pricingInfo', 'leadAcceptanceProcess', 'partnershipModel',
+            'assignedMemberUid', 'assignedMemberName', 'source', 'followUpDate', 'internalNotes',
+            'updatedBy', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(providerId) && isFounder();
+      }
+
+      // Documents Metadata
+      match /documents/{docId} {
+        allow get: if isValidId(projectId) && isValidId(docId) && isActiveMember() && (
+          myRole() != 'investor' || existing().accessScope == 'investor'
+        );
+        allow list: if isActiveMember() && existing().projectId == projectId && (
+          myRole() != 'investor' || existing().accessScope == 'investor'
+        );
+        allow create: if isValidId(projectId) && isValidId(docId)
+          && canEditResearch()
+          && isValidDocument(incoming(), projectId)
+          && incoming().uploadedBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(docId)
+          && canEditResearch()
+          && isValidDocument(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().uploadedBy == existing().uploadedBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'category', 'description', 'version', 'relatedResearchId', 'accessScope', 'reviewStatus', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(docId) && isFounder();
+      }
+
+      // Tasks
+      match /tasks/{taskId} {
+        allow get: if isValidId(projectId) && isValidId(taskId) && isActiveMember() && myRole() != 'investor';
+        allow list: if isActiveMember() && myRole() != 'investor' && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(taskId)
+          && canEditResearch()
+          && isValidTask(incoming(), projectId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(taskId)
+          && canEditResearch()
+          && isValidTask(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'assigneeUid', 'assigneeName', 'priority', 'status', 'dueDate', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(taskId) && isFounder();
+      }
+
+      // Comments
+      match /comments/{commentId} {
+        allow get: if isValidId(projectId) && isValidId(commentId) && isActiveMember() && myRole() != 'investor';
+        allow list: if isActiveMember() && myRole() != 'investor' && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(commentId)
+          && canEditResearch()
+          && isValidComment(incoming(), projectId)
+          && projectExists(projectId);
+        allow update: if false;
+        allow delete: if isValidId(projectId) && isValidId(commentId) && isFounder();
+      }
+
+      // Notifications (recipient-scoped)
+      match /notifications/{notifId} {
+        allow get: if isValidId(projectId) && isValidId(notifId) && isActiveMember() && existing().recipientUid == request.auth.uid;
+        allow list: if isActiveMember() && existing().projectId == projectId && existing().recipientUid == request.auth.uid;
+        allow create: if isValidId(projectId) && isValidId(notifId)
+          && canEditResearch()
+          && isValidNotification(incoming(), projectId)
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(notifId)
+          && isActiveMember()
+          && existing().recipientUid == request.auth.uid
+          && isValidNotification(incoming(), projectId)
+          && incoming().recipientUid == existing().recipientUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+        allow delete: if isValidId(projectId) && isValidId(notifId) && existing().recipientUid == request.auth.uid;
+      }
+
+      // Immutable Activity Logs (Append-Only)
+      match /activityLogs/{logId} {
+        allow get: if isValidId(projectId) && isValidId(logId) && isActiveMember() && myRole() != 'investor';
+        allow list: if isActiveMember() && myRole() != 'investor' && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(logId)
+          && isActiveMember()
+          && isValidActivityLog(incoming(), projectId)
+          && projectExists(projectId);
+        allow update: if false;
+        allow delete: if false;
+      }
+
+      // Five-Agent Analyses
+      match /agentAnalyses/{analysisId} {
+        allow get: if isValidId(projectId) && isValidId(analysisId) && isActiveMember();
+        allow list: if isActiveMember() && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(analysisId)
+          && canEditResearch()
+          && isValidAgentAnalysis(incoming(), projectId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(analysisId)
+          && isFounder()
+          && isValidAgentAnalysis(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'founderChallengeNotes', 'reviewStatus', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(analysisId) && isFounder();
+      }
+
+      // Investor Reports
+      match /investorReports/{reportId} {
+        allow get: if isValidId(projectId) && isValidId(reportId) && isActiveMember() && (
+          myRole() != 'investor' || existing().published == true
+        );
+        allow list: if isActiveMember() && existing().projectId == projectId && (
+          myRole() != 'investor' || existing().published == true
+        );
+        allow create: if isValidId(projectId) && isValidId(reportId)
+          && isFounder()
+          && isValidInvestorReport(incoming(), projectId)
+          && incoming().createdBy == request.auth.uid
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(reportId)
+          && isFounder()
+          && isValidInvestorReport(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().createdBy == existing().createdBy
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'summary', 'problemStatement', 'marketOpportunity', 'competitiveLandscape',
+            'businessModel', 'capitalRequirements', 'outstandingQuestions', 'published', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(reportId) && isFounder1();
+      }
+
+      // Risk Register
+      match /riskRegister/{riskId} {
+        allow get: if isValidId(projectId) && isValidId(riskId) && isActiveMember();
+        allow list: if isActiveMember() && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(riskId)
+          && canEditResearch()
+          && isValidRiskEntry(incoming(), projectId)
+          && incoming().createdAt == request.time
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(riskId)
+          && canEditResearch()
+          && isValidRiskEntry(incoming(), projectId)
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'domain', 'country', 'title', 'description', 'likelihood', 'impact',
+            'mitigationPlan', 'sourceCitation', 'verificationStatus', 'updatedBy', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(riskId) && isFounder();
+      }
+    }
+  }
+}
