@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Archive, Check, Copy, Download, FileSignature, Trash2, UploadCloud, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Archive, CalendarClock, Check, Copy, Download, FileSignature, Trash2, UploadCloud, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { DOCUMENT_CATEGORIES } from '../lib/constants';
@@ -7,21 +7,24 @@ import { exportLegalPackHtml } from '../lib/exports';
 import { formatErrorMessage } from '../lib/firebase';
 import { sanitizeExternalUrl } from '../lib/metrics';
 import { buildPilotLegalTemplates, type LegalTemplateDoc } from '../lib/pilotAnalytics';
+import { evaluateDocumentExpiry } from '../lib/workspaceOps';
 import {
   deleteDocumentAndFile,
+  saveWorkspaceConfig,
   updateDocumentMeta,
   uploadDocumentFile,
 } from '../services/firestoreService';
 import { CommentThread } from '../components/CommentThread';
-import { ConfirmDialog, EmptyState, PageHeader } from '../components/ui';
-import type { AccessScope, DocumentRecord, DocumentReviewStatus } from '../types/models';
+import { ConfirmDialog, EmptyState, PageHeader, TableScrollShell } from '../components/ui';
+import type { AccessScope, DocExpiryRecord, DocumentRecord, DocumentReviewStatus } from '../types/models';
 
 export function DocumentsView() {
   const { member } = useAuth();
-  const { documents, researchEntries, canEditResearch, isFounder, pushToast } = useWorkspace();
+  const { documents, researchEntries, docExpiries, canEditResearch, isFounder, isInvestor, pushToast } = useWorkspace();
 
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('All');
+  const [expiryOnly, setExpiryOnly] = useState(false);
   const [category, setCategory] = useState<string>(DOCUMENT_CATEGORIES[0]);
   const [description, setDescription] = useState('');
   const [accessScope, setAccessScope] = useState<AccessScope>('team');
@@ -33,16 +36,85 @@ export function DocumentsView() {
   const [activeTemplate, setActiveTemplate] = useState<LegalTemplateDoc | null>(null);
   const [copiedTpl, setCopiedTpl] = useState(false);
 
+  // Expiry editor state for selected doc (saved via workspaceConfigs doc_expiries)
+  const [expDate, setExpDate] = useState('');
+  const [expNoticeDays, setExpNoticeDays] = useState(30);
+  const [expNote, setExpNote] = useState('');
+  const [savingExpiry, setSavingExpiry] = useState(false);
+
+  useEffect(() => {
+    if (!selected) {
+      setExpDate('');
+      setExpNoticeDays(30);
+      setExpNote('');
+      return;
+    }
+    const existing = docExpiries[selected.id];
+    setExpDate(existing?.expiryDate || '');
+    setExpNoticeDays(existing?.noticeDays ?? 30);
+    setExpNote(existing?.renewalNote || '');
+  }, [selected?.id, docExpiries]);
+
   const legalTemplates = useMemo(() => buildPilotLegalTemplates(), []);
+
+  const expiryStatusById = useMemo(() => {
+    const map: Record<string, ReturnType<typeof evaluateDocumentExpiry>> = {};
+    if (!isInvestor) {
+      for (const d of documents) {
+        map[d.id] = evaluateDocumentExpiry(docExpiries[d.id]);
+      }
+    }
+    return map;
+  }, [documents, docExpiries, isInvestor]);
+
+  const expirySummary = useMemo(() => {
+    let expired = 0;
+    let soon = 0;
+    let tracked = 0;
+    Object.values(expiryStatusById).forEach((s) => {
+      if (s.status !== 'none') tracked += 1;
+      if (s.status === 'expired') expired += 1;
+      if (s.status === 'expiring_soon') soon += 1;
+    });
+    return { expired, soon, tracked };
+  }, [expiryStatusById]);
+
+  const handleSaveExpiry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!member || !canEditResearch || !selected || isInvestor) return;
+    setSavingExpiry(true);
+    try {
+      const next: Record<string, DocExpiryRecord> = { ...docExpiries };
+      if (!expDate.trim()) {
+        delete next[selected.id];
+      } else {
+        next[selected.id] = {
+          expiryDate: expDate.trim(),
+          noticeDays: Math.min(365, Math.max(1, Number(expNoticeDays) || 30)),
+          renewalNote: expNote.trim().slice(0, 200),
+        };
+      }
+      await saveWorkspaceConfig({ actor: member, configType: 'doc_expiries', payload: next });
+      pushToast(expDate.trim() ? 'Renewal date saved.' : 'Renewal date cleared.', 'success');
+    } catch (err) {
+      pushToast(formatErrorMessage(err), 'error');
+    } finally {
+      setSavingExpiry(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return documents.filter((d) => {
       if (catFilter !== 'All' && d.category !== catFilter) return false;
+      if (expiryOnly && !isInvestor) {
+        const st = expiryStatusById[d.id]?.status;
+        if (st !== 'expired' && st !== 'expiring_soon') return false;
+      }
       if (!q) return true;
       return d.fileName.toLowerCase().includes(q) || (d.description || '').toLowerCase().includes(q);
     });
-  }, [documents, search, catFilter]);
+  }, [documents, search, catFilter, expiryOnly, isInvestor, expiryStatusById]);
 
   const handleFiles = async (files: FileList | null) => {
     if (!files || files.length === 0 || !member || !canEditResearch) return;
@@ -191,7 +263,44 @@ export function DocumentsView() {
           <option value="All">All Categories</option>
           {DOCUMENT_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
+        {!isInvestor && (
+          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-md bg-white cursor-pointer whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={expiryOnly}
+              onChange={(e) => setExpiryOnly(e.target.checked)}
+              className="accent-amber-600"
+            />
+            <span>Expiring / Expired{expirySummary.expired + expirySummary.soon > 0 ? ` (${expirySummary.expired + expirySummary.soon})` : ''}</span>
+          </label>
+        )}
       </div>
+
+      {!isInvestor && (expirySummary.expired > 0 || expirySummary.soon > 0) && (
+        <div
+          className={`rounded-lg px-4 py-3 border flex flex-wrap items-center justify-between gap-3 text-xs ${
+            expirySummary.expired > 0
+              ? 'bg-red-50 border-red-200 text-red-900'
+              : 'bg-amber-50 border-amber-200 text-amber-900'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              <span className="font-mono font-semibold tabular-nums">{expirySummary.expired}</span> expired ·{' '}
+              <span className="font-mono font-semibold tabular-nums">{expirySummary.soon}</span> expiring soon
+              {' '}(across <span className="font-mono tabular-nums">{expirySummary.tracked}</span> tracked document{expirySummary.tracked === 1 ? '' : 's'}).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setExpiryOnly((v) => !v)}
+            className="px-3 py-1 text-xs font-medium bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer shrink-0"
+          >
+            {expiryOnly ? 'Show All Documents' : 'Show Attention Needed'}
+          </button>
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <EmptyState
@@ -200,60 +309,80 @@ export function DocumentsView() {
         />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-x-auto">
-            <table className="w-full text-sm border-collapse min-w-[560px]">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
-                  <th className="py-3 px-4 text-left font-medium">File</th>
-                  <th className="py-3 px-3 text-left font-medium">Category &amp; Scope</th>
-                  <th className="py-3 px-3 text-left font-medium">Uploaded By</th>
-                  <th className="py-3 px-3 text-right font-medium">Ver / Size</th>
-                  <th className="py-3 px-4 text-right font-medium">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((docItem) => {
-                  const safeUrl = sanitizeExternalUrl(docItem.downloadUrl);
-                  return (
-                    <tr
-                      key={docItem.id}
-                      onClick={() => setSelected(docItem)}
-                      className={`border-b border-slate-100 cursor-pointer ${
-                        selected?.id === docItem.id ? 'bg-blue-50/50' : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <td className="py-3 px-4 font-medium text-slate-900 truncate max-w-[200px]">{docItem.fileName}</td>
-                      <td className="py-3 px-3 text-xs text-slate-600">
-                        <div>{docItem.category}</div>
-                        <div className="text-slate-400">{docItem.accessScope} · {docItem.reviewStatus}</div>
-                      </td>
-                      <td className="py-3 px-3 text-xs text-slate-600">{docItem.uploadedByName}</td>
-                      <td className="py-3 px-3 text-right text-xs font-mono tabular-nums text-slate-600">
-                        <div>v{docItem.version}</div>
-                        <div>{formatBytes(docItem.sizeBytes)}</div>
-                      </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
-                        {safeUrl && (
-                          <a href={safeUrl} target="_blank" rel="noopener noreferrer" aria-label={`Download ${docItem.fileName}`} className="inline-block p-1.5 text-slate-600 hover:text-blue-700">
-                            <Download className="w-4 h-4" />
-                          </a>
-                        )}
-                        {isFounder && (
-                          <button
-                            type="button"
-                            aria-label={`Delete ${docItem.fileName}`}
-                            onClick={() => setDeleteTarget(docItem)}
-                            className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+          <div className="lg:col-span-7">
+            <TableScrollShell hint="Swipe to inspect document columns">
+              <table className="w-full text-sm border-collapse min-w-[580px]">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
+                    <th className="py-3 px-4 text-left font-medium">File</th>
+                    <th className="py-3 px-3 text-left font-medium">Category &amp; Scope</th>
+                    <th className="py-3 px-3 text-left font-medium">Uploaded By</th>
+                    <th className="py-3 px-3 text-right font-medium">Ver / Size</th>
+                    <th className="py-3 px-4 text-right font-medium">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((docItem) => {
+                    const safeUrl = sanitizeExternalUrl(docItem.downloadUrl);
+                    const exp = !isInvestor ? expiryStatusById[docItem.id] : undefined;
+                    return (
+                      <tr
+                        key={docItem.id}
+                        onClick={() => setSelected(docItem)}
+                        className={`border-b border-slate-100 cursor-pointer ${
+                          selected?.id === docItem.id ? 'bg-blue-50/50' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <td className="py-3 px-4 font-medium text-slate-900 truncate max-w-[200px]">{docItem.fileName}</td>
+                        <td className="py-3 px-3 text-xs text-slate-600">
+                          <div>{docItem.category}</div>
+                          <div className="text-slate-400">{docItem.accessScope} · {docItem.reviewStatus}</div>
+                          {exp && exp.status !== 'none' && (
+                            <div
+                              className={`mt-0.5 font-mono text-[11px] tabular-nums ${
+                                exp.status === 'expired'
+                                  ? 'text-red-700 font-semibold'
+                                  : exp.status === 'expiring_soon'
+                                    ? 'text-amber-700 font-semibold'
+                                    : 'text-emerald-700'
+                              }`}
+                            >
+                              {exp.status === 'expired'
+                                ? `Expired ${Math.abs(exp.daysRemaining ?? 0)}d ago`
+                                : exp.status === 'expiring_soon'
+                                  ? `Renews in ${exp.daysRemaining}d (${exp.expiryDate})`
+                                  : `Valid until ${exp.expiryDate}`}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-xs text-slate-600">{docItem.uploadedByName}</td>
+                        <td className="py-3 px-3 text-right text-xs font-mono tabular-nums text-slate-600">
+                          <div>v{docItem.version}</div>
+                          <div>{formatBytes(docItem.sizeBytes)}</div>
+                        </td>
+                        <td className="py-3 px-4 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                          {safeUrl && (
+                            <a href={safeUrl} target="_blank" rel="noopener noreferrer" aria-label={`Download ${docItem.fileName}`} className="inline-block p-1.5 text-slate-600 hover:text-blue-700">
+                              <Download className="w-4 h-4" />
+                            </a>
+                          )}
+                          {isFounder && (
+                            <button
+                              type="button"
+                              aria-label={`Delete ${docItem.fileName}`}
+                              onClick={() => setDeleteTarget(docItem)}
+                              className="p-1.5 text-slate-400 hover:text-red-700 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </TableScrollShell>
           </div>
 
           <div className="lg:col-span-5">
@@ -291,6 +420,73 @@ export function DocumentsView() {
                       </button>
                     ))}
                   </div>
+                )}
+
+                {!isInvestor && canEditResearch && member && (
+                  <form onSubmit={handleSaveExpiry} className="pt-3 border-t border-slate-100 space-y-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                      <CalendarClock className="w-3.5 h-3.5 text-[#1d4ed8]" />
+                      Renewal &amp; Expiry Tracking
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="doc-exp-date" className="block text-[11px] text-slate-600 mb-1">Expiry / renewal date</label>
+                        <input
+                          id="doc-exp-date"
+                          type="date"
+                          value={expDate}
+                          onChange={(e) => setExpDate(e.target.value)}
+                          className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="doc-exp-notice" className="block text-[11px] text-slate-600 mb-1">Alert window (days)</label>
+                        <input
+                          id="doc-exp-notice"
+                          type="number"
+                          min={1}
+                          max={365}
+                          value={expNoticeDays}
+                          onChange={(e) => setExpNoticeDays(Number(e.target.value))}
+                          className="w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label htmlFor="doc-exp-note" className="block text-[11px] text-slate-600 mb-1">Renewal note (optional)</label>
+                      <input
+                        id="doc-exp-note"
+                        type="text"
+                        maxLength={200}
+                        value={expNote}
+                        onChange={(e) => setExpNote(e.target.value)}
+                        placeholder="e.g. Auto-renews unless 30d notice sent"
+                        className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={savingExpiry}
+                        className="px-3 py-1.5 text-xs font-medium text-white bg-[#1d4ed8] rounded-md hover:bg-blue-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        {savingExpiry ? 'Saving...' : 'Save Renewal'}
+                      </button>
+                      {docExpiries[selected.id] && (
+                        <button
+                          type="button"
+                          disabled={savingExpiry}
+                          onClick={() => {
+                            setExpDate('');
+                            setExpNote('');
+                          }}
+                          className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          Clear date
+                        </button>
+                      )}
+                    </div>
+                  </form>
                 )}
 
                 <CommentThread targetType="document" targetId={selected.id} />

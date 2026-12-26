@@ -3,6 +3,8 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  ComposedChart,
+  Legend,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -14,7 +16,7 @@ import { SlidersHorizontal } from 'lucide-react';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { TARGET_COUNTRIES, TREATMENT_CATEGORIES } from '../lib/constants';
 import { calculateFinancialModel, formatCurrency, formatNumber } from '../lib/financialModel';
-import { filterAndCompareMetrics } from '../lib/metrics';
+import { buildMonthlyGrowthSeries, filterAndCompareMetrics } from '../lib/metrics';
 import {
   computeDashboardGoals,
   DEFAULT_DASHBOARD_GOALS,
@@ -78,6 +80,11 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
   const { comparison, chartSeries } = useMemo(
     () => filterAndCompareMetrics(weeklyMetrics, { country, category, windowWeeks, granularity }),
     [weeklyMetrics, country, category, windowWeeks, granularity]
+  );
+
+  const monthlyGrowth = useMemo(
+    () => buildMonthlyGrowthSeries(weeklyMetrics, { country, category }),
+    [weeklyMetrics, country, category]
   );
 
   const baseAssumption = assumptions.base || null;
@@ -455,6 +462,192 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
             </div>
           </div>
         </div>
+      )}
+
+      {/* Historical Month-over-Month Growth Section */}
+      {!loading && monthlyGrowth.series.length > 0 && (
+        <section aria-labelledby="mom-trends-heading" className="bg-white border border-slate-200 rounded-lg p-5 space-y-5">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h2 id="mom-trends-heading" className="text-sm font-semibold text-slate-900">
+                Historical Month-over-Month (MoM) Growth Trends
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Full chronological trajectory across {monthlyGrowth.summary.monthsLogged} calendar{' '}
+                {monthlyGrowth.summary.monthsLogged === 1 ? 'month' : 'months'} matching current market and specialty filters.
+              </p>
+            </div>
+            {monthlyGrowth.series.length < 2 && (
+              <span className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1">
+                Log weekly actuals across at least 2 months to calculate MoM % growth rates
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <KpiCard
+              label="Months Logged"
+              value={formatNumber(monthlyGrowth.summary.monthsLogged)}
+              sub={
+                monthlyGrowth.summary.latestMonthLabel
+                  ? `Latest: ${monthlyGrowth.summary.latestMonthLabel}`
+                  : 'No months yet'
+              }
+              tone="actual"
+            />
+            <KpiCard
+              label="Latest Month Qualified Leads"
+              value={formatNumber(monthlyGrowth.summary.latestLeads)}
+              sub={
+                monthlyGrowth.summary.latestLeadsMomPct === null
+                  ? 'Awaiting prior month baseline'
+                  : `${monthlyGrowth.summary.latestLeadsMomPct > 0 ? '+' : ''}${monthlyGrowth.summary.latestLeadsMomPct.toFixed(1)}% MoM vs ${monthlyGrowth.summary.previousMonthLabel}`
+              }
+              deltaPositive={
+                monthlyGrowth.summary.latestLeadsMomPct === null
+                  ? null
+                  : monthlyGrowth.summary.latestLeadsMomPct > 0
+                    ? true
+                    : monthlyGrowth.summary.latestLeadsMomPct < 0
+                      ? false
+                      : null
+              }
+              tone="actual"
+            />
+            <KpiCard
+              label="Latest Month Revenue"
+              value={formatCurrency(monthlyGrowth.summary.latestRevenue)}
+              sub={
+                monthlyGrowth.summary.latestRevenueMomPct === null
+                  ? 'Awaiting prior month baseline'
+                  : `${monthlyGrowth.summary.latestRevenueMomPct > 0 ? '+' : ''}${monthlyGrowth.summary.latestRevenueMomPct.toFixed(1)}% MoM vs ${monthlyGrowth.summary.previousMonthLabel}`
+              }
+              deltaPositive={
+                monthlyGrowth.summary.latestRevenueMomPct === null
+                  ? null
+                  : monthlyGrowth.summary.latestRevenueMomPct > 0
+                    ? true
+                    : monthlyGrowth.summary.latestRevenueMomPct < 0
+                      ? false
+                      : null
+              }
+              tone="actual"
+            />
+            <KpiCard
+              label="Peak Monthly Revenue"
+              value={formatCurrency(monthlyGrowth.summary.peakRevenueUsd)}
+              sub={
+                monthlyGrowth.summary.peakRevenueMonthLabel
+                  ? `Achieved in ${monthlyGrowth.summary.peakRevenueMonthLabel}`
+                  : 'No revenue logged'
+              }
+              tone="actual"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="border border-slate-200 rounded-lg p-4">
+              <h3 className="text-sm font-semibold text-slate-900">MoM Patient Volume &amp; Lead Growth (%)</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Monthly patient enquiries, qualified leads, completed cases, and MoM qualified lead growth rate
+              </p>
+              <div className="h-72 mt-4">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={monthlyGrowth.series}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="monthLabel" tick={{ fontSize: 11, fill: '#64748b' }} />
+                    <YAxis yAxisId="vol" tick={{ fontSize: 11, fill: '#64748b' }} />
+                    <YAxis
+                      yAxisId="pct"
+                      orientation="right"
+                      tickFormatter={(v) => `${v}%`}
+                      tick={{ fontSize: 11, fill: '#b45309' }}
+                    />
+                    <Tooltip
+                      formatter={(val, name) => {
+                        if (String(name).includes('%')) {
+                          return val === null || val === undefined ? ['—', name] : [`${val}%`, name];
+                        }
+                        return [formatNumber(Number(val) || 0), name];
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Bar yAxisId="vol" dataKey="enquiries" name="Enquiries" fill="#cbd5e1" radius={[3, 3, 0, 0]} />
+                    <Bar yAxisId="vol" dataKey="qualifiedLeads" name="Qualified Leads" fill="#1d4ed8" radius={[3, 3, 0, 0]} />
+                    <Bar yAxisId="vol" dataKey="completed" name="Completed Cases" fill="#059669" radius={[3, 3, 0, 0]} />
+                    <Line
+                      yAxisId="pct"
+                      type="monotone"
+                      dataKey="leadsMomPct"
+                      name="MoM Lead Growth (%)"
+                      stroke="#d97706"
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                      connectNulls={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-lg p-4">
+              <h3 className="text-sm font-semibold text-slate-900">MoM Revenue Growth &amp; Spend Trend ($)</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Monthly actual revenue, marketing spend, cumulative revenue, and MoM revenue growth rate
+              </p>
+              <div className="h-72 mt-4">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={monthlyGrowth.series}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="monthLabel" tick={{ fontSize: 11, fill: '#64748b' }} />
+                    <YAxis
+                      yAxisId="usd"
+                      tickFormatter={(v) => `$${v >= 1000 ? `${(v / 1000).toFixed(0)}k` : v}`}
+                      tick={{ fontSize: 11, fill: '#64748b' }}
+                    />
+                    <YAxis
+                      yAxisId="pct"
+                      orientation="right"
+                      tickFormatter={(v) => `${v}%`}
+                      tick={{ fontSize: 11, fill: '#1d4ed8' }}
+                    />
+                    <Tooltip
+                      formatter={(val, name) => {
+                        if (String(name).includes('%')) {
+                          return val === null || val === undefined ? ['—', name] : [`${val}%`, name];
+                        }
+                        return [formatCurrency(Number(val) || 0), name];
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Bar yAxisId="usd" dataKey="actualRevenue" name="Monthly Revenue ($)" fill="#059669" radius={[3, 3, 0, 0]} />
+                    <Bar yAxisId="usd" dataKey="marketingSpend" name="Marketing Spend ($)" fill="#64748b" radius={[3, 3, 0, 0]} />
+                    <Line
+                      yAxisId="usd"
+                      type="monotone"
+                      dataKey="cumulativeRevenue"
+                      name="Cumulative Revenue ($)"
+                      stroke="#0f766e"
+                      strokeWidth={2}
+                      strokeDasharray="4 4"
+                      dot={{ r: 2 }}
+                    />
+                    <Line
+                      yAxisId="pct"
+                      type="monotone"
+                      dataKey="revenueMomPct"
+                      name="MoM Revenue Growth (%)"
+                      stroke="#1d4ed8"
+                      strokeWidth={2}
+                      dot={{ r: 3 }}
+                      connectNulls={false}
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        </section>
       )}
 
       {/* Validation Progress Strip */}

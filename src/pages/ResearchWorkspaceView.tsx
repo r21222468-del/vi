@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ExternalLink, Globe, Loader2, Plus, ShieldCheck, Sparkles, Trash2, Check, X } from 'lucide-react';
+import { AlertTriangle, ExternalLink, Globe, Loader2, Plus, ShieldCheck, Sparkles, Trash2, Check, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import {
@@ -11,6 +11,7 @@ import {
 import { formatErrorMessage, getAuthBearerToken } from '../lib/firebase';
 import { sanitizeExternalUrl } from '../lib/metrics';
 import { BUDGET_THRESHOLD_PRESETS } from '../lib/selectionTools';
+import { evaluateEvidenceFreshness } from '../lib/workspaceOps';
 import {
   deleteProjectDoc,
   reviewResearchSource,
@@ -44,6 +45,7 @@ export function ResearchWorkspaceView() {
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [staleOnly, setStaleOnly] = useState(false);
   const [selected, setSelected] = useState<ResearchEntry | null>(null);
   const [editing, setEditing] = useState<ResearchEntry | null>(null);
   const [showForm, setShowForm] = useState(false);
@@ -81,11 +83,25 @@ export function ResearchWorkspaceView() {
   const [checkError, setCheckError] = useState<string | null>(null);
   const [checkResult, setCheckResult] = useState<DecisionEvaluationResult | null>(null);
 
+  const freshnessById = useMemo(() => {
+    const map: Record<string, ReturnType<typeof evaluateEvidenceFreshness>> = {};
+    for (const entry of researchEntries) {
+      map[entry.id] = evaluateEvidenceFreshness(entry);
+    }
+    return map;
+  }, [researchEntries]);
+
+  const staleCount = useMemo(
+    () => researchEntries.filter((e) => freshnessById[e.id]?.isStale).length,
+    [researchEntries, freshnessById]
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return researchEntries.filter((e) => {
       if (categoryFilter !== 'All' && e.category !== categoryFilter) return false;
       if (statusFilter !== 'All' && e.reviewStatus !== statusFilter) return false;
+      if (staleOnly && !freshnessById[e.id]?.isStale) return false;
       if (!q) return true;
       return (
         e.title.toLowerCase().includes(q) ||
@@ -93,7 +109,7 @@ export function ResearchWorkspaceView() {
         e.country.toLowerCase().includes(q)
       );
     });
-  }, [researchEntries, search, categoryFilter, statusFilter]);
+  }, [researchEntries, search, categoryFilter, statusFilter, staleOnly, freshnessById]);
 
   const resetForm = () => {
     setEditing(null);
@@ -524,7 +540,35 @@ export function ResearchWorkspaceView() {
                 <option key={s} value={s}>{s}</option>
               ))}
             </select>
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-md bg-white cursor-pointer whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={staleOnly}
+                onChange={(e) => setStaleOnly(e.target.checked)}
+                className="accent-amber-600"
+              />
+              <span>Stale only (&gt;90d){staleCount > 0 ? ` (${staleCount})` : ''}</span>
+            </label>
           </div>
+
+          {staleCount > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>
+                  <span className="font-mono font-semibold tabular-nums">{staleCount}</span> research{' '}
+                  {staleCount === 1 ? 'entry is' : 'entries are'} older than 90 days based on publication or retrieval date. Review citations before relying on them in pilot decisions.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStaleOnly((v) => !v)}
+                className="px-3 py-1 text-xs font-medium text-amber-900 bg-white border border-amber-300 rounded-md hover:bg-amber-100 cursor-pointer shrink-0"
+              >
+                {staleOnly ? 'Show All Entries' : 'Show Stale Only'}
+              </button>
+            </div>
+          )}
 
           {showForm && (
             <form onSubmit={handleSaveEntry} className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
@@ -633,6 +677,14 @@ export function ResearchWorkspaceView() {
                           </p>
                           <div className="mt-2 text-xs text-slate-500">
                             Confidence: <span className="font-medium text-slate-700">{entry.confidenceRating}</span> · By {entry.researcherName}
+                            {freshnessById[entry.id]?.isStale && (
+                              <>
+                                {' · '}
+                                <span className="font-medium text-amber-700 font-mono tabular-nums">
+                                  Stale · {freshnessById[entry.id].ageDays}d old
+                                </span>
+                              </>
+                            )}
                           </div>
                         </button>
                         <div className="flex items-center gap-1 shrink-0">
@@ -693,6 +745,23 @@ export function ResearchWorkspaceView() {
                     <div className="text-xs text-slate-600 space-y-1 pt-2 border-t border-slate-100">
                       <div>Evidence type: {selected.evidenceType || 'Not specified'}</div>
                       <div>Published: {selected.sourcePublicationDate || 'Not specified'} · Retrieved: {selected.retrievalDate || '—'}</div>
+                      {freshnessById[selected.id]?.isStale && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 mt-2 bg-amber-50 border border-amber-200 rounded-md text-amber-900">
+                          <span className="inline-flex items-center gap-1.5 font-medium">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            Stale evidence · {freshnessById[selected.id].ageDays} days old ({freshnessById[selected.id].source} date)
+                          </span>
+                          {canEditResearch && (
+                            <button
+                              type="button"
+                              onClick={() => openEdit(selected)}
+                              className="font-semibold text-amber-900 underline cursor-pointer"
+                            >
+                              Edit to refresh
+                            </button>
+                          )}
+                        </div>
+                      )}
                       {sanitizeExternalUrl(selected.sourceUrl) && (
                         <a
                           href={sanitizeExternalUrl(selected.sourceUrl)!}

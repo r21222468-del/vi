@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Clock, Columns2, Copy, Download, FileSpreadsheet, Mail, Plus, ShieldCheck, Star, Trash2, X } from 'lucide-react';
+import { BarChart3, Calendar, Check, Clock, Columns2, Copy, Download, FileSpreadsheet, Mail, Plus, ShieldCheck, Star, Table2, Trash2, X } from 'lucide-react';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { PROVIDER_STATUSES } from '../lib/constants';
@@ -16,9 +17,10 @@ import {
   type HospitalCriterionKey,
   type HospitalScorecardRatings,
 } from '../lib/selectionTools';
+import { buildHospitalPartnershipFunnel, groupHospitalFollowUps } from '../lib/workspaceOps';
 import { deleteProjectDoc, saveProviderProfile, saveWorkspaceConfig } from '../services/firestoreService';
 import { LeadScreenerModal } from '../components/LeadScreenerModal';
-import { ConfirmDialog, EmptyState, PageHeader } from '../components/ui';
+import { ConfirmDialog, EmptyState, KpiCard, PageHeader, TableScrollShell } from '../components/ui';
 import type { ProviderProfile, ProviderStatus } from '../types/models';
 
 const BLANK_PROVIDER = {
@@ -64,6 +66,10 @@ export function ProviderCrmView() {
   const [templateTarget, setTemplateTarget] = useState<ProviderProfile | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showScreener, setShowScreener] = useState(false);
+  const [viewMode, setViewMode] = useState<'table' | 'funnel' | 'calendar'>('table');
+
+  const funnel = useMemo(() => buildHospitalPartnershipFunnel(providers), [providers]);
+  const followUpGroups = useMemo(() => groupHospitalFollowUps(providers), [providers]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -266,24 +272,67 @@ export function ProviderCrmView() {
         }
       />
 
-      <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap gap-3">
-        <input
-          type="search"
-          aria-label="Search providers"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search hospital, city, or specialty..."
-          className="flex-1 min-w-[200px] px-3 py-1.5 text-sm border border-slate-300 rounded-md"
-        />
-        <select
-          aria-label="Filter by partnership status"
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white"
-        >
-          <option value="All">All Statuses</option>
-          {PROVIDER_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-        </select>
+      <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center gap-3">
+        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-md" role="tablist" aria-label="CRM view mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'table'}
+            onClick={() => setViewMode('table')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded cursor-pointer ${
+              viewMode === 'table' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Table2 className="w-3.5 h-3.5" /> Table
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'funnel'}
+            onClick={() => setViewMode('funnel')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded cursor-pointer ${
+              viewMode === 'funnel' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" /> Funnel
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'calendar'}
+            onClick={() => setViewMode('calendar')}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded cursor-pointer ${
+              viewMode === 'calendar' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5" /> Follow-Ups
+            {followUpGroups.overdue.length > 0 && (
+              <span className="font-mono text-[10px] font-semibold text-red-700">({followUpGroups.overdue.length})</span>
+            )}
+          </button>
+        </div>
+
+        {viewMode === 'table' && (
+          <>
+            <input
+              type="search"
+              aria-label="Search providers"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search hospital, city, or specialty..."
+              className="flex-1 min-w-[200px] px-3 py-1.5 text-sm border border-slate-300 rounded-md"
+            />
+            <select
+              aria-label="Filter by partnership status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="px-3 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white"
+            >
+              <option value="All">All Statuses</option>
+              {PROVIDER_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </>
+        )}
       </div>
 
       {showForm && (
@@ -356,7 +405,143 @@ export function ProviderCrmView() {
         </form>
       )}
 
-      {filtered.length === 0 ? (
+      {viewMode === 'funnel' ? (
+        providers.length === 0 ? (
+          <EmptyState
+            title="No hospitals in funnel yet"
+            description="Add hospital prospects to see stage progression and conversion rates from discovery to signed partnership."
+            actionLabel={canEditResearch ? 'Add First Hospital' : undefined}
+            onAction={canEditResearch ? () => { setEditing(null); setForm(BLANK_PROVIDER); setShowForm(true); } : undefined}
+          />
+        ) : (
+          <div className="space-y-5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <KpiCard label="Active Pipeline" value={String(funnel.activeProviders)} sub={`${funnel.totalProviders} total incl. rejected`} />
+              <KpiCard label="Contacted or Further" value={String(funnel.contactedPlusCount)} sub="Active outreach stage+" tone="projected" />
+              <KpiCard
+                label="Partnered Hospitals"
+                value={String(funnel.partneredCount)}
+                sub={funnel.overallConversionPct !== null ? `${funnel.overallConversionPct}% of active pipeline` : 'No active hospitals'}
+                tone="actual"
+              />
+              <KpiCard label="Rejected / Closed" value={String(funnel.rejectedCount)} sub="Excluded from funnel math" tone={funnel.rejectedCount > 0 ? 'warning' : 'neutral'} />
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-lg p-5">
+              <h2 className="text-sm font-semibold text-slate-900">Partnership Stage Progression</h2>
+              <p className="text-xs text-slate-500 mt-0.5">Cumulative count of hospitals reaching each stage vs. currently sitting there.</p>
+              <div className="mt-4 h-72 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={funnel.stages} margin={{ top: 8, right: 16, left: 0, bottom: 24 }}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="stage" tick={{ fontSize: 11, fill: '#475569' }} interval={0} angle={-12} textAnchor="end" height={48} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#475569' }} />
+                    <Tooltip
+                      contentStyle={{ fontSize: 12, borderRadius: 6, borderColor: '#cbd5e1' }}
+                    />
+                    <Bar dataKey="reachedCount" name="Reached Stage" fill="#1d4ed8" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="currentCount" name="Currently Here" fill="#059669" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <TableScrollShell hint="Swipe to inspect funnel conversion metrics">
+              <table className="w-full text-sm border-collapse min-w-[520px]">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
+                    <th className="py-3 px-4 text-left font-medium">Stage</th>
+                    <th className="py-3 px-3 text-right font-medium">Currently Here</th>
+                    <th className="py-3 px-3 text-right font-medium">Reached Stage</th>
+                    <th className="py-3 px-4 text-right font-medium">Conversion from Prior</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {funnel.stages.map((st, idx) => (
+                    <tr key={st.stage} className="border-b border-slate-100">
+                      <td className="py-3 px-4 font-medium text-slate-900">{idx + 1}. {st.stage}</td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-slate-700">{st.currentCount}</td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">{st.reachedCount}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
+                        {idx === 0 ? 'Baseline' : st.stepConversionPct !== null ? `${st.stepConversionPct}%` : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </TableScrollShell>
+          </div>
+        )
+      ) : viewMode === 'calendar' ? (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <KpiCard label="Overdue" value={String(followUpGroups.overdue.length)} sub="Past follow-up date" tone={followUpGroups.overdue.length > 0 ? 'danger' : 'neutral'} />
+            <KpiCard label="Next 7 Days" value={String(followUpGroups.thisWeek.length)} sub="Due this week" tone={followUpGroups.thisWeek.length > 0 ? 'warning' : 'neutral'} />
+            <KpiCard label="Days 8–30" value={String(followUpGroups.next30Days.length)} sub="Upcoming this month" tone="projected" />
+            <KpiCard label="Unscheduled" value={String(followUpGroups.unscheduled.length)} sub="Active hospitals with no date" />
+          </div>
+
+          {(
+            [
+              { key: 'overdue', title: 'Overdue Follow-Ups', items: followUpGroups.overdue, tone: 'text-red-700' },
+              { key: 'thisWeek', title: 'Due Next 7 Days', items: followUpGroups.thisWeek, tone: 'text-amber-700' },
+              { key: 'next30Days', title: 'Due in Days 8–30', items: followUpGroups.next30Days, tone: 'text-blue-700' },
+              { key: 'later', title: 'Later (30+ Days)', items: followUpGroups.later, tone: 'text-slate-700' },
+              { key: 'unscheduled', title: 'No Follow-Up Date Set', items: followUpGroups.unscheduled, tone: 'text-slate-500' },
+            ] as const
+          ).map((section) => (
+            <section key={section.key} className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-xs">
+                <h2 className={`font-semibold ${section.tone}`}>{section.title}</h2>
+                <span className="font-mono tabular-nums text-slate-500">{section.items.length}</span>
+              </div>
+              {section.items.length === 0 ? (
+                <div className="px-4 py-4 text-xs text-slate-500">No hospitals in this window.</div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {section.items.map(({ provider: p, daysDelta }) => (
+                    <div key={p.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900">{p.name}</div>
+                        <div className="text-xs text-slate-500 mt-0.5">
+                          {p.city} · {p.partnershipStatus}
+                          {p.assignedMemberName ? ` · Owner: ${p.assignedMemberName}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div className="text-right text-xs font-mono tabular-nums">
+                          <div className="text-slate-800">{p.followUpDate || 'Unscheduled'}</div>
+                          {daysDelta !== null && (
+                            <div className={daysDelta < 0 ? 'text-red-700 font-semibold' : daysDelta <= 7 ? 'text-amber-700 font-semibold' : 'text-slate-500'}>
+                              {daysDelta < 0 ? `${Math.abs(daysDelta)}d overdue` : daysDelta === 0 ? 'Due today' : `In ${daysDelta}d`}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setTemplateTarget(p)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs text-slate-700 border border-slate-300 rounded hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Mail className="w-3.5 h-3.5" /> Templates
+                        </button>
+                        {canEditResearch && (
+                          <button
+                            type="button"
+                            onClick={() => openEdit(p)}
+                            className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+                          >
+                            Edit
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
         <EmptyState
           title="No provider records yet"
           description="Track Indian hospital international desks, published pricing, and partnership negotiations here."

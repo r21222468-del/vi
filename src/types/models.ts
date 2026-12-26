@@ -39,6 +39,7 @@ export type NavPageId =
   | 'financials'
   | 'weekly'
   | 'documents'
+  | 'forms'
   | 'tasks'
   | 'investor'
   | 'risk'
@@ -490,10 +491,39 @@ export interface ComplianceChecksConfigDoc {
   updatedAt?: Timestamp;
 }
 
+export interface DocExpiryRecord {
+  expiryDate: string; // YYYY-MM-DD
+  noticeDays?: number; // default 30
+  renewalNote?: string;
+}
+
+export interface DocExpiriesConfigDoc {
+  id: 'doc_expiries';
+  projectId: string;
+  configType: 'doc_expiries';
+  payloadJson: string; // JSON-serialized Record<docId, DocExpiryRecord>
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt?: Timestamp;
+}
+
+export interface CustomFormsConfigDoc {
+  id: 'custom_forms';
+  projectId: string;
+  configType: 'custom_forms';
+  payloadJson: string; // JSON-serialized CustomFormTemplate[]
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt?: Timestamp;
+}
+
 export type WorkspaceConfigDoc =
   | HospitalScorecardConfigDoc
   | MarketMatrixConfigDoc
   | HospitalSlasConfigDoc
   | PilotGatesConfigDoc
-  | ComplianceChecksConfigDoc;
+  | ComplianceChecksConfigDoc
+  | DocExpiriesConfigDoc
+  | CustomFormsConfigDoc;
+
 

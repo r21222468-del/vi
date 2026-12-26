@@ -994,7 +994,302 @@ test('computeMemberWorkloads, permission matrix, activity filters, CSV export, a
   assert.equal(goals.find((g) => g.id === 'validatedResearchTarget')?.met, true);
 });
 
+import {
+  buildHospitalPartnershipFunnel,
+  buildWorkspaceBackupPayload,
+  evaluateDocumentExpiry,
+  evaluateEvidenceFreshness,
+  getImportTemplateCsv,
+  groupHospitalFollowUps,
+  parseCsvRows,
+  parseProviderImportRows,
+  parseResearchImportRows,
+  parseWeeklyImportRows,
+} from './workspaceOps';
 
+test('parseCsvRows handles BOM, CRLF, quoted commas, and escaped quotes', () => {
+  const raw = '\uFEFFname,city,notes\r\n"Apollo, Main",Chennai,"Quoted ""note"""\r\n\r\nFortis,Delhi,Clean\r\n';
+  const rows = parseCsvRows(raw);
+  assert.equal(rows.length, 3);
+  assert.deepEqual(rows[0], ['name', 'city', 'notes']);
+  assert.deepEqual(rows[1], ['Apollo, Main', 'Chennai', 'Quoted "note"']);
+  assert.deepEqual(rows[2], ['Fortis', 'Delhi', 'Clean']);
+});
 
+test('CSV import parsers validate required columns, URLs, ISO weeks, and duplicates', () => {
+  const prv = parseProviderImportRows(
+    [
+      'name,city,website,partnershipStatus,followUpDate',
+      'Apollo Chennai,Chennai,https://www.apollohospitals.com,Partnered,2027-01-10',
+      'Apollo Chennai,Chennai,https://www.apollohospitals.com,Discovered,',
+      'Bad URL Hospital,Mumbai,javascript:alert(1),Discovered,',
+      'Missing City,,https://example.org,Discovered,',
+      'New Clinic,Bengaluru,https://example.org,InvalidStage,2027-02-01',
+    ].join('\n'),
+    [{ name: 'Apollo Chennai', city: 'Chennai' }]
+  );
+  assert.equal(prv.validRows.length, 1);
+  assert.equal(prv.validRows[0].data.partnershipStatus, 'Discovered');
+  assert.equal(prv.duplicateRows.length, 2);
+  assert.equal(prv.errorRows.length, 2);
 
+  const res = parseResearchImportRows(getImportTemplateCsv('research'), []);
+  assert.equal(res.validRows.length, 1);
+  assert.equal(res.errorRows.length, 0);
 
+  const wk = parseWeeklyImportRows(
+    [
+      'reportingWeek,newEnquiries,qualifiedLeads,actualRevenueUsd,marketingSpendUsd',
+      '2026-W50,10,5,0,200',
+      '2026-W51,20,10,$1500,300',
+      '2026-W51,22,12,0,350',
+      '2026-W99,10,5,0,100',
+      '2026-W52,-5,2,0,100',
+    ].join('\n'),
+    ['2026-W50']
+  );
+  assert.equal(wk.validRows.length, 1);
+  assert.equal(wk.validRows[0].data.actualRevenueUsd, 1500);
+  assert.equal(wk.duplicateRows.length, 2);
+  assert.equal(wk.errorRows.length, 2);
+});
+
+test('buildWorkspaceBackupPayload strictly excludes internal collections for investors', () => {
+  const common = {
+    exportedBy: 'Test User',
+    project: null,
+    assumptions: {},
+    weeklyMetrics: [],
+    researchEntries: [],
+    competitors: [],
+    risks: [],
+    agentAnalyses: [],
+    investorReports: [
+      { id: 'r1', projectId: 'p', title: 'Pub', published: true, createdBy: 'u1', createdByName: 'F1' },
+      { id: 'r2', projectId: 'p', title: 'Draft', published: false, createdBy: 'u1', createdByName: 'F1' },
+    ],
+    providers: [{ id: 'p1', projectId: 'p', name: 'Apollo', city: 'Chennai', partnershipStatus: 'Partnered' as const, updatedBy: 'u1' }],
+    tasks: [],
+    documents: [
+      {
+        id: 'd1',
+        projectId: 'p',
+        fileName: 'internal.pdf',
+        storagePath: 'secret/path',
+        downloadUrl: 'https://example.org/1',
+        contentType: 'application/pdf',
+        sizeBytes: 100,
+        category: 'Legal',
+        uploadedBy: 'u1',
+        uploadedByName: 'F1',
+        version: 1,
+        accessScope: 'team' as const,
+        reviewStatus: 'Approved' as const,
+      },
+      {
+        id: 'd2',
+        projectId: 'p',
+        fileName: 'investor.pdf',
+        storagePath: 'secret/path2',
+        downloadUrl: 'https://example.org/2',
+        contentType: 'application/pdf',
+        sizeBytes: 100,
+        category: 'Pitch Deck',
+        uploadedBy: 'u1',
+        uploadedByName: 'F1',
+        version: 1,
+        accessScope: 'investor' as const,
+        reviewStatus: 'Approved' as const,
+      },
+    ],
+    valueChainStates: {},
+    stepWorkflows: {},
+    docExpiries: { d1: { expiryDate: '2027-01-01', noticeDays: 30 } },
+    activityLogs: [],
+  };
+
+  const investorBackup = buildWorkspaceBackupPayload({ ...common, isInvestor: true });
+  assert.equal(investorBackup.scope, 'investor');
+  assert.equal('providers' in investorBackup.data, false);
+  assert.equal('docExpiries' in investorBackup.data, false);
+  assert.equal(investorBackup.counts.documents, 1);
+  assert.equal((investorBackup.data.investorReports as unknown[]).length, 1);
+
+  const internalBackup = buildWorkspaceBackupPayload({ ...common, isInvestor: false });
+  assert.equal(internalBackup.scope, 'internal');
+  assert.equal(internalBackup.counts.providers, 1);
+  assert.equal(internalBackup.counts.documents, 2);
+});
+
+test('evaluateEvidenceFreshness flags entries older than 90 days', () => {
+  const stale = evaluateEvidenceFreshness(
+    { sourcePublicationDate: '2026-08-01', retrievalDate: '2026-12-20' },
+    '2026-12-26',
+    90
+  );
+  assert.equal(stale.isStale, true);
+  assert.equal(stale.source, 'publication');
+  assert.ok((stale.ageDays ?? 0) > 140);
+
+  const fresh = evaluateEvidenceFreshness(
+    { sourcePublicationDate: '', retrievalDate: '2026-11-26' },
+    '2026-12-26',
+    90
+  );
+  assert.equal(fresh.isStale, false);
+  assert.equal(fresh.ageDays, 30);
+});
+
+test('evaluateDocumentExpiry classifies expired, expiring_soon, valid, and none', () => {
+  assert.equal(evaluateDocumentExpiry(undefined, '2026-12-26').status, 'none');
+  assert.equal(evaluateDocumentExpiry({ expiryDate: '2026-12-20', noticeDays: 30 }, '2026-12-26').status, 'expired');
+  assert.equal(evaluateDocumentExpiry({ expiryDate: '2027-01-10', noticeDays: 30 }, '2026-12-26').status, 'expiring_soon');
+  assert.equal(evaluateDocumentExpiry({ expiryDate: '2027-06-01', noticeDays: 30 }, '2026-12-26').status, 'valid');
+});
+
+test('buildHospitalPartnershipFunnel and groupHospitalFollowUps compute pipeline accurately', () => {
+  const sample: ProviderProfile[] = [
+    { id: '1', projectId: 'p', name: 'A', city: 'Chennai', partnershipStatus: 'Discovered', followUpDate: '2026-12-20', updatedBy: 'u1' },
+    { id: '2', projectId: 'p', name: 'B', city: 'Delhi', partnershipStatus: 'Contacted', followUpDate: '2026-12-28', updatedBy: 'u1' },
+    { id: '3', projectId: 'p', name: 'C', city: 'Bengaluru', partnershipStatus: 'Partnered', followUpDate: '2027-01-15', updatedBy: 'u1' },
+    { id: '4', projectId: 'p', name: 'D', city: 'Mumbai', partnershipStatus: 'Negotiating', followUpDate: '2027-03-01', updatedBy: 'u1' },
+    { id: '5', projectId: 'p', name: 'E', city: 'Kochi', partnershipStatus: 'Researched', followUpDate: '', updatedBy: 'u1' },
+    { id: '6', projectId: 'p', name: 'F', city: 'Pune', partnershipStatus: 'Rejected', followUpDate: '2026-12-01', updatedBy: 'u1' },
+  ];
+
+  const funnel = buildHospitalPartnershipFunnel(sample);
+  assert.equal(funnel.totalProviders, 6);
+  assert.equal(funnel.activeProviders, 5);
+  assert.equal(funnel.rejectedCount, 1);
+  assert.equal(funnel.contactedPlusCount, 3);
+  assert.equal(funnel.partneredCount, 1);
+  assert.equal(funnel.overallConversionPct, 20);
+  assert.equal(funnel.stages[0].reachedCount, 5);
+  assert.equal(funnel.stages[5].reachedCount, 1);
+
+  const groups = groupHospitalFollowUps(sample, '2026-12-26');
+  assert.equal(groups.overdue.length, 1); // Rejected F is excluded!
+  assert.equal(groups.overdue[0].provider.id, '1');
+  assert.equal(groups.thisWeek[0].provider.id, '2');
+  assert.equal(groups.next30Days[0].provider.id, '3');
+  assert.equal(groups.later[0].provider.id, '4');
+  assert.equal(groups.unscheduled[0].provider.id, '5');
+});
+
+import { buildMonthlyGrowthSeries, formatMonthLabel, isoWeekToMonthKey } from './metrics';
+import {
+  createBlankForm,
+  detectPotentialPhiFields,
+  exportFormAsHtml,
+  exportFormAsMarkdown,
+  sanitizeAgentGeneratedForm,
+} from './formBuilder';
+
+test('isoWeekToMonthKey and buildMonthlyGrowthSeries compute MoM patient volume and revenue growth accurately', () => {
+  assert.equal(isoWeekToMonthKey('2026-W01'), '2026-01');
+  assert.equal(isoWeekToMonthKey('2026-W49'), '2026-12');
+  assert.equal(formatMonthLabel('2026-12'), 'Dec 2026');
+
+  const records: WeeklyMetric[] = [
+    {
+      id: '2026-W45',
+      projectId: 'medtravel-main',
+      reportingWeek: '2026-W45', // Nov 2026
+      country: 'United States',
+      newEnquiries: 30,
+      qualifiedLeads: 10,
+      providerQuotesRequested: 4,
+      bookingsConfirmed: 2,
+      treatmentsCompleted: 1,
+      actualRevenueUsd: 1500,
+      marketingSpendUsd: 400,
+      createdBy: 'u1',
+      updatedBy: 'u1',
+      updatedByName: 'Founder',
+    },
+    {
+      id: '2026-W46',
+      projectId: 'medtravel-main',
+      reportingWeek: '2026-W46', // Nov 2026
+      country: 'United States',
+      newEnquiries: 20,
+      qualifiedLeads: 10,
+      providerQuotesRequested: 4,
+      bookingsConfirmed: 2,
+      treatmentsCompleted: 1,
+      actualRevenueUsd: 1500,
+      marketingSpendUsd: 400,
+      createdBy: 'u1',
+      updatedBy: 'u1',
+      updatedByName: 'Founder',
+    },
+    {
+      id: '2026-W50',
+      projectId: 'medtravel-main',
+      reportingWeek: '2026-W50', // Dec 2026
+      country: 'United States',
+      newEnquiries: 80,
+      qualifiedLeads: 30, // +50% MoM vs Nov (20 -> 30)
+      providerQuotesRequested: 12,
+      bookingsConfirmed: 6,
+      treatmentsCompleted: 4, // +100% MoM vs Nov (2 -> 4)
+      actualRevenueUsd: 6000, // +100% MoM vs Nov (3000 -> 6000)
+      marketingSpendUsd: 1000,
+      createdBy: 'u1',
+      updatedBy: 'u1',
+      updatedByName: 'Founder',
+    },
+  ];
+
+  const { series, summary } = buildMonthlyGrowthSeries(records);
+  assert.equal(series.length, 2);
+  assert.equal(series[0].monthKey, '2026-11');
+  assert.equal(series[0].qualifiedLeads, 20);
+  assert.equal(series[0].actualRevenue, 3000);
+  assert.equal(series[0].leadsMomPct, null);
+  assert.equal(series[0].revenueMomPct, null);
+
+  assert.equal(series[1].monthKey, '2026-12');
+  assert.equal(series[1].qualifiedLeads, 30);
+  assert.equal(series[1].actualRevenue, 6000);
+  assert.equal(series[1].cumulativeRevenue, 9000);
+  assert.equal(series[1].leadsMomPct, 50);
+  assert.equal(series[1].completedMomPct, 100);
+  assert.equal(series[1].revenueMomPct, 100);
+
+  assert.equal(summary.monthsLogged, 2);
+  assert.equal(summary.latestMonthLabel, 'Dec 2026');
+  assert.equal(summary.latestLeadsMomPct, 50);
+  assert.equal(summary.latestRevenueMomPct, 100);
+  assert.equal(summary.peakRevenueUsd, 6000);
+});
+
+test('formBuilder helpers sanitize forms, detect PHI risk fields, and export safe HTML/Markdown', () => {
+  const blank = createBlankForm();
+  assert.ok(blank.fields.length >= 3);
+  assert.equal(detectPotentialPhiFields(blank.fields).length, 0);
+
+  const sanitized = sanitizeAgentGeneratedForm({
+    title: 'Hospital Intake <script>',
+    audience: 'Hospital Partner Desk',
+    corridor: 'United Kingdom → India',
+    createdByAgent: true,
+    fields: [
+      { label: 'Patient Diagnosis', type: 'textarea', required: true },
+      { label: 'Quote SLA Hours', type: 'number', required: true },
+      { label: 'Specialty', type: 'select', required: false, options: [] },
+    ],
+  });
+  assert.equal(sanitized.fields.length, 3);
+  assert.deepEqual(sanitized.fields[2].options, ['Option 1', 'Option 2']);
+
+  const phiFlags = detectPotentialPhiFields(sanitized.fields);
+  assert.equal(phiFlags.length, 1);
+  assert.equal(phiFlags[0].label, 'Patient Diagnosis');
+
+  const md = exportFormAsMarkdown(sanitized);
+  assert.ok(md.includes('# Hospital Intake <script>'));
+  const html = exportFormAsHtml(sanitized);
+  assert.ok(html.includes('&lt;script&gt;'));
+  assert.ok(!html.includes('<script>'));
+});

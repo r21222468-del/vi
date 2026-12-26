@@ -962,7 +962,7 @@ service cloud.firestore {
             && data.keys().hasOnly(['projectId', 'configType', 'payloadJson', 'updatedBy', 'updatedByName', 'updatedAt'])
             && data.projectId == projectId
             && data.configType == configId
-            && data.configType in ['hospital_scorecards', 'market_matrix', 'hospital_slas', 'pilot_gates', 'compliance_checks']
+            && data.configType in ['hospital_scorecards', 'market_matrix', 'hospital_slas', 'pilot_gates', 'compliance_checks', 'doc_expiries', 'custom_forms']
             && data.payloadJson is string && data.payloadJson.size() <= 60000
             && data.updatedBy == request.auth.uid
             && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120

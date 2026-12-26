@@ -1272,7 +1272,7 @@ export async function reviewStepApproval(params: {
 
 export async function saveWorkspaceConfig(params: {
   actor: TeamMember;
-  configType: 'hospital_scorecards' | 'market_matrix' | 'hospital_slas' | 'pilot_gates' | 'compliance_checks';
+  configType: 'hospital_scorecards' | 'market_matrix' | 'hospital_slas' | 'pilot_gates' | 'compliance_checks' | 'doc_expiries' | 'custom_forms';
   payload: unknown;
 }): Promise<void> {
   const { actor, configType, payload } = params;
@@ -1286,6 +1286,8 @@ export async function saveWorkspaceConfig(params: {
     hospital_slas: 'Updated hospital quote SLAs',
     pilot_gates: 'Updated pilot launch gates',
     compliance_checks: 'Updated jurisdiction compliance checklist',
+    doc_expiries: 'Updated document renewal & expiry dates',
+    custom_forms: 'Updated custom intake forms',
   };
   try {
     await setDoc(projDoc('workspaceConfigs', configType), {

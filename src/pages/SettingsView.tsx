@@ -5,6 +5,7 @@ import { useWorkspace } from '../contexts/WorkspaceContext';
 import { ROLE_LABELS } from '../lib/constants';
 import { firebasePublicConfig, formatErrorMessage } from '../lib/firebase';
 import { updateOwnProfile } from '../services/firestoreService';
+import { DataImportBackupPanel } from '../components/DataImportBackupPanel';
 import { PageHeader } from '../components/ui';
 
 export function SettingsView() {
@@ -114,6 +115,8 @@ export function SettingsView() {
           </div>
         </div>
       </div>
+
+      <DataImportBackupPanel />
     </div>
   );
 }

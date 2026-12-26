@@ -811,6 +811,102 @@ app.post('/api/decisions/evaluate-risk', async (req, res) => {
   }
 });
 
+// Form-Create Agent endpoint powered by Gemini Interactions API
+app.post('/api/forms/generate', async (req, res) => {
+  const user = await verifyFirebaseIdToken(req);
+  if (!user || !user.email_verified) {
+    res.status(401).json({ error: 'Authentication required with a verified Firebase account.' });
+    return;
+  }
+
+  if (!ai) {
+    res.status(503).json({
+      code: 'GEMINI_NOT_CONFIGURED',
+      error: 'Gemini API is not configured on the server yet. Add GEMINI_API_KEY in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const { prompt, audience, corridor } = req.body ?? {};
+  const cleanPrompt = String(prompt || '').trim().slice(0, 2000);
+  const cleanAudience = String(audience || 'International Patient (Non-PHI)').trim().slice(0, 100);
+  const cleanCorridor = String(corridor || 'United States → India').trim().slice(0, 100);
+
+  if (cleanPrompt.length < 8) {
+    res.status(400).json({ error: 'Describe the form goal (at least 8 characters) so the Form-Create Agent can build it.' });
+    return;
+  }
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      system_instruction: [
+        'You are the Form-Create Agent for MedTravel Intelligence, a cross-border medical tourism validation platform connecting international patients with Indian healthcare providers.',
+        'Generate clean, practical operational intake or survey forms strictly compliant with Zero-PHI rules: NEVER include fields requesting medical records, clinical diagnoses, lab results, prescriptions, SSN/national IDs, passport numbers, or exact dates of birth.',
+        'Allowed field types are strictly: text, textarea, number, email, date, select, radio, checkbox, url.',
+        'For select or radio fields, always provide 2 to 6 clear choices in options. Return 4 to 10 concise, well-ordered fields.',
+      ].join(' '),
+      input: [
+        `Target audience: ${cleanAudience}`,
+        `Corridor focus: ${cleanCorridor}`,
+        `User request: ${cleanPrompt}`,
+      ].join('\n'),
+      store: false,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string' },
+            description: { type: 'string' },
+            zeroPhiNotice: { type: 'string' },
+            fields: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  label: { type: 'string' },
+                  type: { type: 'string', enum: ['text', 'textarea', 'number', 'email', 'date', 'select', 'radio', 'checkbox', 'url'] },
+                  required: { type: 'boolean' },
+                  placeholder: { type: 'string' },
+                  helperText: { type: 'string' },
+                  options: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['label', 'type', 'required'],
+              },
+            },
+          },
+          required: ['title', 'description', 'zeroPhiNotice', 'fields'],
+        },
+      },
+    });
+
+    const rawText = interaction.output_text?.trim() || '';
+    if (!rawText) {
+      res.status(502).json({ error: 'Form-Create Agent returned an empty response.' });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText);
+    res.json({
+      form: {
+        title: String(parsed.title || '').slice(0, 140),
+        description: String(parsed.description || '').slice(0, 600),
+        audience: cleanAudience,
+        corridor: cleanCorridor,
+        zeroPhiNotice: String(parsed.zeroPhiNotice || '').slice(0, 350),
+        fields: Array.isArray(parsed.fields) ? parsed.fields.slice(0, 16) : [],
+        createdByAgent: true,
+      },
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Form generation failed.';
+    console.error('Form-Create Agent error:', msg);
+    res.status(500).json({ error: `Form generation failed: ${msg}` });
+  }
+});
+
 async function start() {
   if (!isProduction) {
     const { createServer } = await import('vite');

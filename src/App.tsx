@@ -19,6 +19,7 @@ import { ProviderCrmView } from './pages/ProviderCrmView';
 import { FinancialModelView } from './pages/FinancialModelView';
 import { WeeklyMetricsView } from './pages/WeeklyMetricsView';
 import { DocumentsView } from './pages/DocumentsView';
+import { FormBuilderView } from './pages/FormBuilderView';
 import { TasksView } from './pages/TasksView';
 import { InvestorReportsView } from './pages/InvestorReportsView';
 import { RiskComplianceView } from './pages/RiskComplianceView';
@@ -89,7 +90,7 @@ function WorkspaceRouter() {
     return <AuthScreen />;
   }
 
-  const investorBlocked: NavPageId[] = ['hub', 'value_chain', 'providers', 'weekly', 'tasks', 'activity', 'team'];
+  const investorBlocked: NavPageId[] = ['hub', 'value_chain', 'providers', 'weekly', 'forms', 'tasks', 'activity', 'team'];
   const activePage: NavPageId = isInvestor && investorBlocked.includes(page) ? 'investor' : page;
 
   const renderPage = () => {
@@ -116,6 +117,8 @@ function WorkspaceRouter() {
         return <WeeklyMetricsView />;
       case 'documents':
         return <DocumentsView />;
+      case 'forms':
+        return <FormBuilderView />;
       case 'tasks':
         return <TasksView />;
       case 'investor':

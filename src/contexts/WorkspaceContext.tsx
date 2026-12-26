@@ -6,6 +6,7 @@ import type {
   ActivityLog,
   AgentAnalysis,
   CompetitorProfile,
+  DocExpiryRecord,
   DocumentRecord,
   FinancialAssumption,
   InvestorReport,
@@ -29,6 +30,7 @@ import type {
   MarketMatrixEntryInput,
 } from '../lib/selectionTools';
 import type { HospitalSlaRecord } from '../lib/pilotTools';
+import type { CustomFormTemplate } from '../lib/formBuilder';
 import { useAuth } from './AuthContext';
 
 export interface ToastMessage {
@@ -59,6 +61,8 @@ interface WorkspaceContextValue {
   hospitalSlas: Record<string, HospitalSlaRecord>;
   pilotGateSignoffs: Record<string, boolean>;
   complianceChecks: Record<string, boolean>;
+  docExpiries: Record<string, DocExpiryRecord>;
+  customForms: CustomFormTemplate[];
   teamMembers: TeamMember[];
   invites: TeamInvite[];
   loading: boolean;
@@ -104,6 +108,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [hospitalSlas, setHospitalSlas] = useState<Record<string, HospitalSlaRecord>>({});
   const [pilotGateSignoffs, setPilotGateSignoffs] = useState<Record<string, boolean>>({});
   const [complianceChecks, setComplianceChecks] = useState<Record<string, boolean>>({});
+  const [docExpiries, setDocExpiries] = useState<Record<string, DocExpiryRecord>>({});
+  const [customForms, setCustomForms] = useState<CustomFormTemplate[]>([]);
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [invites, setInvites] = useState<TeamInvite[]>([]);
   const [loading, setLoading] = useState(false);
@@ -328,6 +334,24 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
             setComplianceChecks({});
           }
         }
+        const expDoc = items.find((i) => i.id === 'doc_expiries');
+        if (expDoc) {
+          try {
+            const parsed = JSON.parse(expDoc.payloadJson) as Record<string, DocExpiryRecord>;
+            setDocExpiries(parsed && typeof parsed === 'object' ? parsed : {});
+          } catch {
+            setDocExpiries({});
+          }
+        }
+        const formsDoc = items.find((i) => i.id === 'custom_forms');
+        if (formsDoc) {
+          try {
+            const parsed = JSON.parse(formsDoc.payloadJson) as CustomFormTemplate[];
+            setCustomForms(Array.isArray(parsed) ? parsed : []);
+          } catch {
+            setCustomForms([]);
+          }
+        }
       });
     }
 
@@ -378,6 +402,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         hospitalSlas,
         pilotGateSignoffs,
         complianceChecks,
+        docExpiries,
+        customForms,
         teamMembers,
         invites,
         loading,
