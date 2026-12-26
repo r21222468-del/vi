@@ -288,3 +288,90 @@ export function evaluateEmployeeWorkflow(data: WorkspaceWorkflowData): WorkflowS
 export function getStepForPage(summary: WorkflowSummary, pageId: NavPageId): GuidedStepEvaluation | null {
   return summary.steps.find((s) => s.pageId === pageId) ?? null;
 }
+
+export function getWizardStorageKey(uid: string): string {
+  return `medtravel_wizard_dismissed_${uid}`;
+}
+
+export function shouldAutoOpenWizard(params: {
+  isInvestor: boolean;
+  dismissedFlag: string | null;
+  allReady: boolean;
+}): boolean {
+  if (params.isInvestor) return false;
+  if (params.dismissedFlag === '1') return false;
+  if (params.allReady) return false;
+  return true;
+}
+
+export interface VerificationMilestone {
+  id: string;
+  group: 'research' | 'financial';
+  label: string;
+  verified: boolean;
+  pageId: NavPageId;
+  detail: string;
+}
+
+export function computeVerificationMilestones(data: WorkspaceWorkflowData): VerificationMilestone[] {
+  const hasCitedResearch = data.researchEntries.some((r) => Boolean(r.sourceUrl && sanitizeExternalUrl(r.sourceUrl)));
+  const hasValidatedResearch = data.researchEntries.some((r) => r.reviewStatus === 'Validated');
+  const hasCompetitors = data.competitors.length >= 3;
+  const base = data.assumptions.base;
+  const baseOutput = base ? calculateFinancialModel(base) : null;
+  const hasBreakEven = Boolean(baseOutput && baseOutput.breakEvenStatus === 'achievable');
+  const hasWeeklyActuals = data.weeklyMetrics.some(
+    (w) => w.newEnquiries > 0 || w.qualifiedLeads > 0 || w.marketingSpendUsd > 0 || w.actualRevenueUsd > 0
+  );
+
+  return [
+    {
+      id: 'ms_cited_research',
+      group: 'research',
+      label: 'Source Cited',
+      verified: hasCitedResearch,
+      pageId: 'research',
+      detail: hasCitedResearch ? 'At least 1 research entry has a valid source URL' : 'Add a valid https:// link in Step 1',
+    },
+    {
+      id: 'ms_validated_research',
+      group: 'research',
+      label: 'Evidence Validated',
+      verified: hasValidatedResearch,
+      pageId: 'research',
+      detail: hasValidatedResearch ? 'Research entry reviewed and marked Validated' : 'Validate at least 1 entry in Step 1',
+    },
+    {
+      id: 'ms_competitors',
+      group: 'research',
+      label: 'Competitors Mapped',
+      verified: hasCompetitors,
+      pageId: 'competitors',
+      detail: hasCompetitors ? `${data.competitors.length} competitors tracked` : 'Track at least 3 competitors in Step 2',
+    },
+    {
+      id: 'ms_base_model',
+      group: 'financial',
+      label: 'Base Model Saved',
+      verified: Boolean(base),
+      pageId: 'financials',
+      detail: base ? 'Base scenario saved in Step 4' : 'Save Base assumptions in Step 4',
+    },
+    {
+      id: 'ms_breakeven',
+      group: 'financial',
+      label: 'Break-Even Verified',
+      verified: hasBreakEven,
+      pageId: 'financials',
+      detail: hasBreakEven ? 'Unit economics show achievable break-even' : 'Adjust fees/costs in Step 4 for positive margin',
+    },
+    {
+      id: 'ms_weekly_actuals',
+      group: 'financial',
+      label: 'Weekly Actuals',
+      verified: hasWeeklyActuals,
+      pageId: 'weekly',
+      detail: hasWeeklyActuals ? `${data.weeklyMetrics.length} actual week(s) logged` : 'Log real weekly figures in Step 5',
+    },
+  ];
+}

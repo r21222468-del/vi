@@ -12,11 +12,13 @@ import {
   Compass,
   FileText,
   FolderKanban,
+  GitBranch,
   Globe2,
   History,
   LayoutDashboard,
   LogOut,
   Menu,
+  Rocket,
   SearchCheck,
   Settings,
   ShieldAlert,
@@ -64,6 +66,7 @@ const ADVANCED_ITEMS: Array<{
 
 const ALL_LABELS: Record<NavPageId, string> = {
   hub: 'Visual Hub',
+  value_chain: 'Value Chain & Risks',
   research: 'Step 1 · Market Research',
   competitors: 'Step 2 · Competitors',
   providers: 'Step 3 · Hospitals',
@@ -84,10 +87,12 @@ const ALL_LABELS: Record<NavPageId, string> = {
 export function AppShell({
   activePage,
   onNavigate,
+  onOpenWizard,
   children,
 }: {
   activePage: NavPageId;
   onNavigate: (page: NavPageId) => void;
+  onOpenWizard?: () => void;
   children: React.ReactNode;
 }) {
   const { member, user, logout } = useAuth();
@@ -165,6 +170,21 @@ export function AppShell({
                 </span>
                 <span className="font-mono text-[11px] text-blue-200">
                   {workflow.completedSteps}/{workflow.totalSteps}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelect('value_chain')}
+                aria-current={activePage === 'value_chain' ? 'page' : undefined}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-[13px] font-medium rounded-md transition-colors whitespace-nowrap text-left cursor-pointer ${
+                  activePage === 'value_chain'
+                    ? 'bg-[#1d4ed8] text-white'
+                    : 'text-slate-200 hover:bg-[#16253e] hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <GitBranch className="w-4 h-4 shrink-0 opacity-90" />
+                  <span className="truncate">Value Chain &amp; Risks</span>
                 </span>
               </button>
             </div>
@@ -311,7 +331,18 @@ export function AppShell({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0 relative">
+          <div className="flex items-center gap-2 shrink-0 relative">
+            {!isInvestor && onOpenWizard && (
+              <button
+                type="button"
+                onClick={onOpenWizard}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1d4ed8] bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Rocket className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Guided Wizard</span>
+                <span className="sm:hidden">Wizard</span>
+              </button>
+            )}
             <button
               type="button"
               aria-label="Open notifications"

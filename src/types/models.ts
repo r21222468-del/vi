@@ -29,6 +29,7 @@ export type RiskVerificationStatus = 'Unverified' | 'Under legal review' | 'Veri
 
 export type NavPageId =
   | 'hub'
+  | 'value_chain'
   | 'dashboard'
   | 'research'
   | 'agents'
@@ -44,6 +45,17 @@ export type NavPageId =
   | 'activity'
   | 'team'
   | 'settings';
+
+export interface RiskEvaluationResult {
+  likelihoodProbability: number;
+  likelihoodConfidence: number;
+  ethicalDangerProbability: number;
+  ethicalDangerConfidence: number;
+  impactRubricScore: number;
+  impactMaxScore: number;
+  impactTopLabel: string;
+  model: string;
+}
 
 export interface SemanticSearchResultItem {
   id: string;

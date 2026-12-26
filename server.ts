@@ -702,6 +702,115 @@ app.post('/api/research/grounded', async (req, res) => {
   }
 });
 
+const RISK_IMPACT_RUBRIC = [
+  'Minor friction: brief inconvenience, easily resolved with no financial or safety loss.',
+  'Low impact: minor delay or extra support call, recoverable within normal operations.',
+  'Moderate impact: lost lead, delayed schedule, or modest refund/rebooking expense.',
+  'High impact: major revenue loss, legal exposure, chargeback, or reputational harm.',
+  'Critical / ethical danger: direct risk to patient health, safety, rights, or existential legal liability.',
+];
+
+// Probabilistic Value Chain Risk Evaluator powered by gemini-decision-2 (v1beta Decisions API)
+app.post('/api/decisions/evaluate-risk', async (req, res) => {
+  const user = await verifyFirebaseIdToken(req);
+  if (!user || !user.email_verified) {
+    res.status(401).json({ error: 'Authentication required with a verified Firebase account.' });
+    return;
+  }
+
+  if (!decisionsAi) {
+    res.status(503).json({
+      code: 'GEMINI_NOT_CONFIGURED',
+      error: 'Gemini API is not configured on the server yet. Add GEMINI_API_KEY in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const { corridor, stageTitle, perspective, title, problemSummary, founderImpact } = req.body ?? {};
+  const cleanTitle = String(title || '').trim().slice(0, 200);
+  const cleanProblem = String(problemSummary || '').trim().slice(0, 1200);
+  if (!cleanTitle && !cleanProblem) {
+    res.status(400).json({ error: 'Provide a risk scenario title or description to evaluate.' });
+    return;
+  }
+
+  const payload = {
+    corridor: String(corridor || 'United States to India').slice(0, 100),
+    journey_stage: String(stageTitle || '').slice(0, 120),
+    perspective: String(perspective || '').slice(0, 60),
+    scenario_title: cleanTitle,
+    problem_summary: cleanProblem,
+    founder_impact: String(founderImpact || '').slice(0, 600),
+  };
+
+  try {
+    const result = await decisionsAi.decisions.create({
+      model: 'gemini-decision-2',
+      input: [{ type: 'text', text: JSON.stringify(payload) }],
+      questions: {
+        likely_to_occur: {
+          type: 'noul',
+          instructions:
+            'In an early-stage medical tourism startup coordinating cross-border elective procedures on this route, is this problem likely to happen at least once in every 10–20 patient journeys if no strong safeguard is in place?',
+          criteria: {
+            true_description: 'Common operational, psychological, competitive, legal, or travel friction on this route.',
+            false_description: 'Rare edge case unlikely to occur routinely across typical elective cases.',
+          },
+        },
+        ethical_safety_danger: {
+          type: 'noul',
+          instructions:
+            'Does this scenario represent a serious ethical hazard where a human patient could face physical danger, delayed urgent care, unsafe travel, privacy exposure, or coercive billing?',
+          criteria: {
+            true_description: 'Threatens patient physical safety, medical ethics, informed consent, emergency care, or private health data.',
+            false_description: 'Purely commercial, marketing, scheduling, or competitive issue with no direct harm to the patient.',
+          },
+        },
+        impact_severity: {
+          type: 'score',
+          instructions: 'Rate the overall severity of this risk if it occurs without mitigation.',
+          criteria: RISK_IMPACT_RUBRIC,
+        },
+      },
+    });
+
+    const answers = result.answers;
+    if (!answers) {
+      res.status(502).json({
+        error: 'Decisions API returned no risk evaluation.',
+        feedback: result.prompt_feedback ?? null,
+      });
+      return;
+    }
+
+    const likely = answers.likely_to_occur;
+    const ethical = answers.ethical_safety_danger;
+    const severity = answers.impact_severity;
+
+    if (likely?.type !== 'noul' || ethical?.type !== 'noul' || severity?.type !== 'score') {
+      res.status(502).json({ error: 'Unexpected Decisions API response format.' });
+      return;
+    }
+
+    const topLevelEntry = Object.entries(severity.probabilities || {}).sort(([, a], [, b]) => b - a)[0]?.[0];
+
+    res.json({
+      likelihoodProbability: likely.noul,
+      likelihoodConfidence: likely.confidence,
+      ethicalDangerProbability: ethical.noul,
+      ethicalDangerConfidence: ethical.confidence,
+      impactRubricScore: severity.score,
+      impactMaxScore: RISK_IMPACT_RUBRIC.length - 1,
+      impactTopLabel: topLevelEntry ? severity.legend?.[topLevelEntry] || '' : '',
+      model: 'gemini-decision-2',
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Risk probability check failed.';
+    console.error('Decisions risk evaluation error:', msg);
+    res.status(500).json({ error: `Risk probability check failed: ${msg}` });
+  }
+});
+
 async function start() {
   if (!isProduction) {
     const { createServer } = await import('vite');

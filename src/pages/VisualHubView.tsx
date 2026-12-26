@@ -5,6 +5,7 @@ import {
   Circle,
   ClipboardCheck,
   Printer,
+  Rocket,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ import { useWorkspace } from '../contexts/WorkspaceContext';
 import { calculateFinancialModel } from '../lib/financialModel';
 import { aggregateWeeklyMetrics } from '../lib/metrics';
 import { evaluateEmployeeWorkflow } from '../lib/workflow';
+import { evaluateValueChain } from '../lib/valueChain';
 import { saveResearchEntry, saveTaskItem } from '../services/firestoreService';
 import { auth } from '../lib/firebase';
 import { PageHeader } from '../components/ui';
@@ -32,7 +34,13 @@ import type { DecisionEvaluationResult, NavPageId, ResearchEntry, TaskItem } fro
 const fmtUsd = (n: number | null) =>
   n === null ? '—' : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(n);
 
-export function VisualHubView({ onNavigate }: { onNavigate: (page: NavPageId) => void }) {
+export function VisualHubView({
+  onNavigate,
+  onOpenWizard,
+}: {
+  onNavigate: (page: NavPageId) => void;
+  onOpenWizard?: () => void;
+}) {
   const { member } = useAuth();
   const {
     researchEntries,
@@ -69,6 +77,15 @@ export function VisualHubView({ onNavigate }: { onNavigate: (page: NavPageId) =>
   const baseProjection = useMemo(
     () => (assumptions.base ? calculateFinancialModel(assumptions.base) : null),
     [assumptions.base]
+  );
+
+  const valueChainPulse = useMemo(
+    () =>
+      evaluateValueChain({
+        corridorId: 'us_india',
+        monthlyBaseRevenueUsd: baseProjection?.grossRevenue ?? null,
+      }),
+    [baseProjection?.grossRevenue]
   );
 
   const chartData = useMemo(() => {
@@ -207,7 +224,17 @@ export function VisualHubView({ onNavigate }: { onNavigate: (page: NavPageId) =>
         title="Visual Command Center"
         description="Follow the 5 simple steps to validate MedTravel India. Once complete, use this single clean page to search, check evidence, monitor real results vs projections, and coordinate work."
         actions={
-          <div className="flex items-center gap-2 no-print">
+          <div className="flex items-center gap-2 no-print flex-wrap">
+            {onOpenWizard && (
+              <button
+                type="button"
+                onClick={onOpenWizard}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#1d4ed8] bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
+              >
+                <Rocket className="w-3.5 h-3.5" />
+                <span>Launch Wizard</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => window.print()}
@@ -372,6 +399,46 @@ export function VisualHubView({ onNavigate }: { onNavigate: (page: NavPageId) =>
                 ? 'Unit economics positive'
                 : 'Costs exceed fee contribution'}
           </p>
+        </div>
+      </section>
+
+      {/* Value Chain & Ethical Risk Pulse */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-semibold text-slate-900">Value Chain &amp; Ethical Risk Map (US → India)</h2>
+              <span className="px-2 py-0.5 text-[11px] font-semibold bg-red-50 text-red-800 border border-red-200 rounded">
+                {valueChainPulse.ethicalDangerCount} ethical safety flags
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-600 max-w-2xl">
+              Tracks patient psychology, founder troubles, competitor attacks, flight/visa timeline delays, legal risks, and ethical danger protocols with editable probabilities.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 shrink-0">
+            <div className="text-left md:text-right">
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">Journey Survival</div>
+              <div className="font-mono text-lg font-semibold text-[#1d4ed8] tabular-nums">
+                {valueChainPulse.cumulativeCompletionPct}%
+              </div>
+            </div>
+            <div className="text-left md:text-right">
+              <div className="text-[10px] uppercase tracking-wider text-slate-500">Top Risk Stage</div>
+              <div className="text-xs font-semibold text-slate-900">
+                Stage {valueChainPulse.topRiskStage.order}: {valueChainPulse.topRiskStage.title}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('value_chain')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0b1528] rounded-md hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+            >
+              <span>Open Map</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </section>
 

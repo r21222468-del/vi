@@ -183,7 +183,13 @@ test('CSV export neutralizes spreadsheet formula injection', () => {
 });
 
 import { cosineSimilarity, formatSimilarityPct, rankBySimilarity } from './similarity';
-import { evaluateEmployeeWorkflow } from './workflow';
+import {
+  computeVerificationMilestones,
+  evaluateEmployeeWorkflow,
+  getWizardStorageKey,
+  shouldAutoOpenWizard,
+} from './workflow';
+import { evaluateValueChain, getSeverityBand } from './valueChain';
 
 test('cosineSimilarity handles identical, orthogonal, mismatched, and zero vectors', () => {
   assert.equal(Math.round(cosineSimilarity([1, 2, 3], [1, 2, 3]) * 1000) / 1000, 1);
@@ -297,5 +303,86 @@ test('evaluateEmployeeWorkflow accurately tracks empty vs complete 5-step journe
   assert.equal(complete.completionPct, 100);
   assert.equal(complete.allReady, true);
   assert.equal(complete.recommendedNextStep, null);
+});
+
+test('shouldAutoOpenWizard respects investor role, dismissal flag, and completion status', () => {
+  assert.equal(getWizardStorageKey('uid-123'), 'medtravel_wizard_dismissed_uid-123');
+  assert.equal(shouldAutoOpenWizard({ isInvestor: false, dismissedFlag: null, allReady: false }), true);
+  assert.equal(shouldAutoOpenWizard({ isInvestor: true, dismissedFlag: null, allReady: false }), false);
+  assert.equal(shouldAutoOpenWizard({ isInvestor: false, dismissedFlag: '1', allReady: false }), false);
+  assert.equal(shouldAutoOpenWizard({ isInvestor: false, dismissedFlag: null, allReady: true }), false);
+});
+
+test('computeVerificationMilestones reports research and financial milestone badges', () => {
+  const empty = computeVerificationMilestones({
+    researchEntries: [],
+    competitors: [],
+    providers: [],
+    assumptions: {},
+    weeklyMetrics: [],
+  });
+  assert.equal(empty.length, 6);
+  assert.equal(empty.filter((m) => m.group === 'research').length, 3);
+  assert.equal(empty.filter((m) => m.group === 'financial').length, 3);
+  assert.equal(empty.filter((m) => m.verified).length, 0);
+
+  const partial = computeVerificationMilestones({
+    researchEntries: [
+      {
+        id: 'r1',
+        projectId: 'medtravel-main',
+        title: 'India Pricing Study',
+        category: "C. India's Cost Advantage",
+        country: 'United States',
+        sourceUrl: 'https://www.who.int',
+        confidenceRating: 'High',
+        researcherUid: 'u1',
+        researcherName: 'Emp 1',
+        reviewStatus: 'Validated',
+      },
+    ],
+    competitors: [],
+    providers: [],
+    assumptions: {
+      base: {
+        id: 'base',
+        projectId: 'medtravel-main',
+        scenario: 'base',
+        qualifiedLeadsPerMonth: 200,
+        bookingConversionPct: 15,
+        treatmentCompletionPct: 80,
+        coordinationFeeUsd: 1500,
+        directVariableCostUsd: 300,
+        marketingCostPerLeadUsd: 40,
+        fixedOverheadPerMonthUsd: 12000,
+        updatedBy: 'u1',
+        updatedByName: 'Emp 1',
+      },
+    },
+    weeklyMetrics: [],
+  });
+  assert.equal(partial.filter((m) => m.verified).length, 4);
+  assert.equal(partial.find((m) => m.id === 'ms_competitors')?.verified, false);
+  assert.equal(partial.find((m) => m.id === 'ms_weekly_actuals')?.verified, false);
+});
+
+test('evaluateValueChain computes corridor risk boost, ethical flags, overrides, and revenue at risk', () => {
+  const us = evaluateValueChain({ corridorId: 'us_india', monthlyBaseRevenueUsd: 36000 });
+  const me = evaluateValueChain({ corridorId: 'me_india', monthlyBaseRevenueUsd: 36000 });
+
+  assert.equal(us.stages.length, 6);
+  assert.ok(us.ethicalDangerCount >= 5);
+  // Long-haul US->India flight should yield strictly lower cumulative completion probability than short UAE->India flight
+  assert.ok(us.cumulativeCompletionPct < me.cumulativeCompletionPct);
+  assert.ok(us.totalMonthlyRevenueAtRiskUsd !== null && us.totalMonthlyRevenueAtRiskUsd <= 36000);
+  // Override updates effective probability cleanly
+  const overridden = evaluateValueChain({
+    corridorId: 'us_india',
+    probabilityOverrides: { dq_founder_unqualified_flood: 10 },
+  });
+  const target = overridden.scenarios.find((s) => s.id === 'dq_founder_unqualified_flood');
+  assert.equal(target?.effectiveProbabilityPct, 10);
+  assert.equal(getSeverityBand(15, true), 'Critical');
+  assert.equal(getSeverityBand(10, false), 'Low');
 });
 
