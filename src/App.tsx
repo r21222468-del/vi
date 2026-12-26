@@ -4,7 +4,9 @@ import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { WorkspaceProvider, useWorkspace } from './contexts/WorkspaceContext';
 import { AuthScreen } from './components/AuthScreen';
 import { AppShell } from './components/AppShell';
+import { StepGuideBar } from './components/StepGuideBar';
 import { ToastStack } from './components/ui';
+import { VisualHubView } from './pages/VisualHubView';
 import { DashboardView } from './pages/DashboardView';
 import { ResearchWorkspaceView } from './pages/ResearchWorkspaceView';
 import { FiveAgentView } from './pages/FiveAgentView';
@@ -22,10 +24,12 @@ import { TeamManagementView } from './pages/TeamManagementView';
 import { SettingsView } from './pages/SettingsView';
 import type { NavPageId } from './types/models';
 
+const GUIDED_PAGES: NavPageId[] = ['research', 'competitors', 'providers', 'financials', 'weekly'];
+
 function WorkspaceRouter() {
   const { authReady, user, member } = useAuth();
   const { isInvestor } = useWorkspace();
-  const [page, setPage] = useState<NavPageId>('dashboard');
+  const [page, setPage] = useState<NavPageId>('hub');
 
   if (!authReady) {
     return (
@@ -39,11 +43,13 @@ function WorkspaceRouter() {
     return <AuthScreen />;
   }
 
-  const investorBlocked: NavPageId[] = ['providers', 'weekly', 'tasks', 'activity', 'team'];
+  const investorBlocked: NavPageId[] = ['hub', 'providers', 'weekly', 'tasks', 'activity', 'team'];
   const activePage: NavPageId = isInvestor && investorBlocked.includes(page) ? 'investor' : page;
 
   const renderPage = () => {
     switch (activePage) {
+      case 'hub':
+        return <VisualHubView onNavigate={setPage} />;
       case 'dashboard':
         return <DashboardView onNavigate={setPage} />;
       case 'research':
@@ -75,12 +81,13 @@ function WorkspaceRouter() {
       case 'settings':
         return <SettingsView />;
       default:
-        return <DashboardView onNavigate={setPage} />;
+        return <VisualHubView onNavigate={setPage} />;
     }
   };
 
   return (
     <AppShell activePage={activePage} onNavigate={setPage}>
+      {GUIDED_PAGES.includes(activePage) && <StepGuideBar pageId={activePage} onNavigate={setPage} />}
       {renderPage()}
       <ToastStack />
     </AppShell>

@@ -181,3 +181,121 @@ test('CSV export neutralizes spreadsheet formula injection', () => {
   ]);
   assert.ok(csv.includes(`"'=HYPERLINK(""http://evil"")"`));
 });
+
+import { cosineSimilarity, formatSimilarityPct, rankBySimilarity } from './similarity';
+import { evaluateEmployeeWorkflow } from './workflow';
+
+test('cosineSimilarity handles identical, orthogonal, mismatched, and zero vectors', () => {
+  assert.equal(Math.round(cosineSimilarity([1, 2, 3], [1, 2, 3]) * 1000) / 1000, 1);
+  assert.equal(cosineSimilarity([1, 0], [0, 1]), 0);
+  assert.equal(cosineSimilarity([0, 0], [1, 2]), 0);
+  assert.equal(cosineSimilarity([1, 2], [1, 2, 3]), 0);
+  assert.equal(formatSimilarityPct(0.846), 85);
+  assert.equal(formatSimilarityPct(-0.2), 0);
+});
+
+test('rankBySimilarity sorts descending and respects minScore and limit', () => {
+  const ranked = rankBySimilarity(
+    [1, 0],
+    [
+      { item: 'low', embedding: [0.1, 0.99] },
+      { item: 'exact', embedding: [1, 0] },
+      { item: 'mid', embedding: [0.7, 0.7] },
+    ],
+    { minScore: 0.5, limit: 2 }
+  );
+  assert.equal(ranked.length, 2);
+  assert.equal(ranked[0].item, 'exact');
+  assert.equal(ranked[1].item, 'mid');
+});
+
+test('evaluateEmployeeWorkflow accurately tracks empty vs complete 5-step journey', () => {
+  const empty = evaluateEmployeeWorkflow({
+    researchEntries: [],
+    competitors: [],
+    providers: [],
+    assumptions: {},
+    weeklyMetrics: [],
+  });
+  assert.equal(empty.completedSteps, 0);
+  assert.equal(empty.allReady, false);
+  assert.equal(empty.recommendedNextStep?.stepNumber, 1);
+
+  const complete = evaluateEmployeeWorkflow({
+    researchEntries: [
+      {
+        id: 'r1',
+        projectId: 'medtravel-main',
+        title: 'US Orthopedic Costs',
+        category: "C. India's Cost Advantage",
+        country: 'United States',
+        sourceUrl: 'https://www.who.int/data',
+        confidenceRating: 'High',
+        researcherUid: 'u1',
+        researcherName: 'Emp 1',
+        reviewStatus: 'Validated',
+      },
+    ],
+    competitors: [
+      {
+        id: 'c1',
+        projectId: 'medtravel-main',
+        companyName: 'Vaidam',
+        businessModel: 'Commission & facilitation',
+        sourceCitations: 'https://www.vaidam.com',
+        updatedBy: 'u1',
+      },
+      { id: 'c2', projectId: 'medtravel-main', companyName: 'Bookimed', updatedBy: 'u1' },
+      { id: 'c3', projectId: 'medtravel-main', companyName: 'PlacidWay', updatedBy: 'u1' },
+    ],
+    providers: [
+      {
+        id: 'p1',
+        projectId: 'medtravel-main',
+        name: 'Apollo Hospitals Chennai',
+        city: 'Chennai',
+        website: 'https://www.apollohospitals.com',
+        partnershipStatus: 'Researched',
+        updatedBy: 'u1',
+      },
+    ],
+    assumptions: {
+      base: {
+        id: 'base',
+        projectId: 'medtravel-main',
+        scenario: 'base',
+        qualifiedLeadsPerMonth: 200,
+        bookingConversionPct: 15,
+        treatmentCompletionPct: 80,
+        coordinationFeeUsd: 1500,
+        directVariableCostUsd: 300,
+        marketingCostPerLeadUsd: 40,
+        fixedOverheadPerMonthUsd: 12000,
+        updatedBy: 'u1',
+        updatedByName: 'Emp 1',
+      },
+    },
+    weeklyMetrics: [
+      {
+        id: '2026-W50',
+        projectId: 'medtravel-main',
+        reportingWeek: '2026-W50',
+        newEnquiries: 10,
+        qualifiedLeads: 5,
+        providerQuotesRequested: 2,
+        bookingsConfirmed: 1,
+        treatmentsCompleted: 0,
+        actualRevenueUsd: 0,
+        marketingSpendUsd: 200,
+        createdBy: 'u1',
+        updatedBy: 'u1',
+        updatedByName: 'Emp 1',
+      },
+    ],
+  });
+  assert.equal(complete.completedSteps, 5);
+  assert.equal(complete.completionPct, 100);
+  assert.equal(complete.allReady, true);
+  assert.equal(complete.recommendedNextStep, null);
+});
+

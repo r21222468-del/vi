@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { rankBySimilarity } from './src/lib/similarity.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,6 +28,15 @@ try {
 const ai = process.env.GEMINI_API_KEY
   ? new GoogleGenAI({
       apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    })
+  : null;
+
+// Dedicated v1beta client required by Gemini Decisions API (3.x defaults to v1)
+const decisionsAi = process.env.GEMINI_API_KEY
+  ? new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      apiVersion: 'v1beta',
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     })
   : null;
@@ -151,7 +161,7 @@ const AGENT_PROMPTS: Record<string, { title: string; instruction: string }> = {
 };
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '6mb' }));
 
 // Security headers
 app.use((_req, res, next) => {
@@ -162,10 +172,13 @@ app.use((_req, res, next) => {
 
 // Non-sensitive integration health status (never returns any secrets)
 app.get('/api/health', (_req, res) => {
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY);
   res.json({
     ok: true,
     firebaseConfigured: Boolean(firebaseProjectId),
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured: hasGemini,
+    embeddingsReady: hasGemini,
+    decisionsReady: hasGemini,
     firecrawlConfigured: Boolean(process.env.FIRECRAWL_API_KEY),
   });
 });
@@ -347,6 +360,345 @@ app.post('/api/research/firecrawl', async (req, res) => {
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Firecrawl integration error.';
     res.status(500).json({ error: msg });
+  }
+});
+
+const CATEGORY_CRITERIA: Record<string, string> = {
+  cat_a_demand: 'International patient demand from US, UK, Europe, Middle East, or Canada seeking medical care.',
+  cat_b_trends: 'Global medical tourism market growth, volumes, travel patterns, and specialty trends.',
+  cat_c_cost: 'Procedure pricing in India compared to Western or home-country healthcare costs.',
+  cat_d_pain: 'Patient friction, waiting lists, visa hurdles, post-op recovery, or coordination pain points.',
+  cat_e_acquisition: 'Marketing channels, referrals, search demand, employer or insurer acquisition opportunities.',
+  cat_f_trust: 'Credibility concerns, accreditation (JCI/NABH), surgeon outcomes, reviews, and trust barriers.',
+  cat_g_regulatory: 'Laws, cross-border liability, licensing, medical visa rules, privacy, or referral compliance.',
+  cat_h_hospitals: 'Indian hospital, clinic, or doctor partnership models, SLAs, and international desks.',
+  cat_i_competitors: 'Competitor platforms such as Vaidam, Bookimed, PlacidWay, MediGence, or Medical Tourism Corp.',
+  cat_j_model: 'Unit economics, coordination fees, conversion funnels, margins, or business model validation.',
+  other: 'Outside the 10 medical tourism startup research categories.',
+};
+
+const CATEGORY_LABELS: Record<string, string> = {
+  cat_a_demand: 'A. US & International Market Demand',
+  cat_b_trends: 'B. Medical Tourism Trends',
+  cat_c_cost: "C. India's Cost Advantage",
+  cat_d_pain: 'D. Customer Pain Points',
+  cat_e_acquisition: 'E. Customer Acquisition Opportunities',
+  cat_f_trust: 'F. Trust & Credibility Barriers',
+  cat_g_regulatory: 'G. Regulatory Requirements',
+  cat_h_hospitals: 'H. Hospital & Clinic Partnerships',
+  cat_i_competitors: 'I. Competitor Research',
+  cat_j_model: 'J. Business Model Validation',
+  other: 'Other / Needs Review',
+};
+
+const QUALITY_RUBRIC = [
+  'Unsupported note: vague opinion or placeholder with no facts, dates, or source.',
+  'Early lead: mentions a claim or market idea but lacks a verifiable citation or specifics.',
+  'Partial evidence: cites a general source or rough figure but needs primary confirmation.',
+  'Strong evidence: specific, structured finding with clear publisher, date, or verifiable URL.',
+  'Investor-grade evidence: official, peer-reviewed, or primary data ready for investor memos.',
+];
+
+// Smart Search & Match endpoint powered by gemini-embedding-2
+app.post('/api/search/semantic', async (req, res) => {
+  const user = await verifyFirebaseIdToken(req);
+  if (!user || !user.email_verified) {
+    res.status(401).json({ error: 'Authentication required with a verified Firebase account.' });
+    return;
+  }
+
+  if (!ai) {
+    res.status(503).json({
+      code: 'GEMINI_NOT_CONFIGURED',
+      error: 'Gemini API is not configured on the server yet. Add GEMINI_API_KEY in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const { query: rawQuery, media, candidates } = req.body ?? {};
+  const queryText = String(rawQuery || '').trim().slice(0, 600);
+  const hasMedia = Boolean(
+    media &&
+      typeof media.data === 'string' &&
+      typeof media.mimeType === 'string' &&
+      media.data.length > 0 &&
+      media.data.length <= 5_500_000 &&
+      /^(image|audio)\//.test(media.mimeType)
+  );
+
+  if (!queryText && !hasMedia) {
+    res.status(400).json({ error: 'Enter a search phrase or attach an image/audio file to match.' });
+    return;
+  }
+
+  const validKinds = new Set(['research', 'competitor', 'provider', 'risk', 'document']);
+  const candidateList = Array.isArray(candidates)
+    ? candidates
+        .slice(0, 40)
+        .filter((c) => c && typeof c.id === 'string' && typeof c.title === 'string' && validKinds.has(c.kind))
+        .map((c) => ({
+          id: String(c.id).slice(0, 128),
+          kind: c.kind as 'research' | 'competitor' | 'provider' | 'risk' | 'document',
+          title: String(c.title).slice(0, 200),
+          subtitle: String(c.subtitle || '').slice(0, 160),
+          snippet: String(c.snippet || '').slice(0, 600),
+          pageId: String(c.pageId || 'hub').slice(0, 40),
+          meta: String(c.meta || '').slice(0, 100),
+          text: `${c.kind}: ${String(c.title).slice(0, 200)}. ${String(c.subtitle || '').slice(0, 160)}. ${String(c.snippet || '').slice(0, 600)}`,
+        }))
+    : [];
+
+  if (candidateList.length === 0) {
+    res.json({ results: [], model: 'gemini-embedding-2' });
+    return;
+  }
+
+  try {
+    const queryContents: Array<string | { inlineData: { data: string; mimeType: string } }> = [];
+    if (queryText) queryContents.push(queryText);
+    if (hasMedia) {
+      queryContents.push({
+        inlineData: { data: String(media.data), mimeType: String(media.mimeType) },
+      });
+    }
+
+    const queryEmbedResp = await ai.models.embedContent({
+      model: 'gemini-embedding-2',
+      contents: queryContents,
+    });
+    const queryVec = queryEmbedResp.embeddings?.[0]?.values;
+    if (!queryVec || queryVec.length === 0) {
+      res.status(502).json({ error: 'Embedding service returned no vector for the query.' });
+      return;
+    }
+
+    const docsEmbedResp = await ai.models.embedContent({
+      model: 'gemini-embedding-2',
+      contents: candidateList.map((c) => c.text),
+    });
+    const docVecs = docsEmbedResp.embeddings || [];
+
+    const scoredCandidates = candidateList
+      .map((item, idx) => ({
+        item: {
+          id: item.id,
+          kind: item.kind,
+          title: item.title,
+          subtitle: item.subtitle,
+          snippet: item.snippet,
+          pageId: item.pageId,
+          meta: item.meta,
+        },
+        embedding: docVecs[idx]?.values || [],
+      }))
+      .filter((entry) => entry.embedding.length === queryVec.length);
+
+    const ranked = rankBySimilarity(queryVec, scoredCandidates, { limit: 12 }).map((entry) => ({
+      ...entry.item,
+      score: entry.score,
+    }));
+
+    res.json({
+      results: ranked,
+      model: 'gemini-embedding-2',
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Semantic search failed.';
+    console.error('Semantic search error:', msg);
+    res.status(500).json({ error: `Semantic search failed: ${msg}` });
+  }
+});
+
+// Sort, Score & Decide endpoint powered by gemini-decision-2 (v1beta Decisions API)
+app.post('/api/decisions/evaluate', async (req, res) => {
+  const user = await verifyFirebaseIdToken(req);
+  if (!user || !user.email_verified) {
+    res.status(401).json({ error: 'Authentication required with a verified Firebase account.' });
+    return;
+  }
+
+  if (!decisionsAi) {
+    res.status(503).json({
+      code: 'GEMINI_NOT_CONFIGURED',
+      error: 'Gemini API is not configured on the server yet. Add GEMINI_API_KEY in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const { title, content, sourceUrl, evidenceType, country } = req.body ?? {};
+  const cleanTitle = String(title || '').trim().slice(0, 220);
+  const cleanContent = String(content || '').trim().slice(0, 5000);
+  const cleanUrl = String(sourceUrl || '').trim().slice(0, 500);
+  const cleanEvidenceType = String(evidenceType || '').trim().slice(0, 80);
+  const cleanCountry = String(country || '').trim().slice(0, 80);
+
+  if (!cleanTitle && !cleanContent) {
+    res.status(400).json({ error: 'Provide a title or research text to evaluate.' });
+    return;
+  }
+
+  const recordPayload = {
+    title: cleanTitle,
+    country: cleanCountry || 'Unspecified',
+    evidence_type: cleanEvidenceType || 'Unspecified',
+    source_url: cleanUrl || 'None provided',
+    notes_and_findings: cleanContent || 'No notes provided',
+  };
+
+  try {
+    const result = await decisionsAi.decisions.create({
+      model: 'gemini-decision-2',
+      input: [{ type: 'text', text: JSON.stringify(recordPayload) }],
+      questions: {
+        has_citation: {
+          type: 'noul',
+          instructions: 'Does this research record include a verifiable source URL, named publisher, official publication, or concrete primary interview reference?',
+          criteria: {
+            true_description: 'Contains a specific URL, official organization/journal citation, or named primary source.',
+            false_description: 'Missing citation, vague claim ("studies show"), or blank source URL.',
+          },
+        },
+        is_phi_free: {
+          type: 'noul',
+          instructions: 'Is this research record free of patient-identifiable health information (names, DOBs, medical record numbers, personal diagnoses, or private contact details)?',
+          criteria: {
+            true_description: 'Contains only aggregate market, business, regulatory, hospital, or public research data.',
+            false_description: 'Includes identifiable individual patient details or sensitive medical records.',
+          },
+        },
+        is_investor_ready: {
+          type: 'noul',
+          instructions: 'Is this record objective, verifiable, and clear enough to include inside a startup investor validation memo?',
+          criteria: {
+            true_description: 'Clear business facts with verifiable backing and no hype or ungrounded assumptions.',
+            false_description: 'Incomplete draft, missing source, speculative claim, or contains private patient data.',
+          },
+        },
+        suggested_category: {
+          type: 'choice',
+          instructions: 'Which single medical tourism research category best fits this record?',
+          criteria: CATEGORY_CRITERIA,
+        },
+        evidence_quality: {
+          type: 'score',
+          instructions: 'How strong and verifiable is the evidence quality in this research record?',
+          criteria: QUALITY_RUBRIC,
+        },
+      },
+    });
+
+    const answers = result.answers;
+    if (!answers) {
+      res.status(502).json({
+        error: 'Decisions API returned no answers for this record.',
+        feedback: result.prompt_feedback ?? null,
+      });
+      return;
+    }
+
+    const citationAns = answers.has_citation;
+    const phiAns = answers.is_phi_free;
+    const readyAns = answers.is_investor_ready;
+    const catAns = answers.suggested_category;
+    const qualAns = answers.evidence_quality;
+
+    if (
+      citationAns?.type !== 'noul' ||
+      phiAns?.type !== 'noul' ||
+      readyAns?.type !== 'noul' ||
+      catAns?.type !== 'choice' ||
+      qualAns?.type !== 'score'
+    ) {
+      res.status(502).json({ error: 'Unexpected response format from Decisions API.' });
+      return;
+    }
+
+    const topLevelEntry = Object.entries(qualAns.probabilities || {}).sort(([, a], [, b]) => b - a)[0]?.[0];
+
+    res.json({
+      hasCitation: { probability: citationAns.noul, confidence: citationAns.confidence },
+      isPhiFree: { probability: phiAns.noul, confidence: phiAns.confidence },
+      isInvestorReady: { probability: readyAns.noul, confidence: readyAns.confidence },
+      suggestedCategory: {
+        key: catAns.choice,
+        label: CATEGORY_LABELS[catAns.choice] || catAns.choice,
+        confidence: catAns.confidence,
+        probabilities: catAns.probabilities,
+      },
+      evidenceQuality: {
+        score: qualAns.score,
+        maxScore: QUALITY_RUBRIC.length - 1,
+        normalized: qualAns.score / (QUALITY_RUBRIC.length - 1),
+        confidence: qualAns.confidence,
+        topLabel: topLevelEntry ? qualAns.legend?.[topLevelEntry] || '' : '',
+        legend: qualAns.legend || {},
+        probabilities: qualAns.probabilities || {},
+      },
+      model: 'gemini-decision-2',
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Decisions evaluation failed.';
+    console.error('Decisions API error:', msg);
+    res.status(500).json({ error: `Quality check failed: ${msg}` });
+  }
+});
+
+// Grounded Web Source Finder powered by gemini-helium + Google Search tool (standard API, no paid agent)
+app.post('/api/research/grounded', async (req, res) => {
+  const user = await verifyFirebaseIdToken(req);
+  if (!user || !user.email_verified) {
+    res.status(401).json({ error: 'Authentication required with a verified Firebase account.' });
+    return;
+  }
+
+  if (!ai) {
+    res.status(503).json({
+      code: 'GEMINI_NOT_CONFIGURED',
+      error: 'Gemini API is not configured on the server yet. Add GEMINI_API_KEY in Settings > Secrets.',
+    });
+    return;
+  }
+
+  const queryText = String(req.body?.query || '').trim().slice(0, 350);
+  if (queryText.length < 4) {
+    res.status(400).json({ error: 'Enter a research question (at least 4 characters).' });
+    return;
+  }
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction:
+        'You are a factual medical tourism research assistant. Summarize only publicly verifiable findings relevant to connecting international patients with Indian healthcare providers. Never fabricate statistics, revenue, or pricing; explicitly state when data is unavailable or unverified. Keep the summary concise (3–6 bullet points) in plain English for new startup employees.',
+      input: queryText,
+      tools: [{ type: 'google_search' }],
+      store: false,
+    });
+
+    const summary = interaction.output_text?.trim() || '';
+    const seen = new Set<string>();
+    const sources: Array<{ url: string; title?: string }> = [];
+
+    for (const step of interaction.steps ?? []) {
+      if (step.type === 'model_output') {
+        for (const block of step.content ?? []) {
+          if (block.type === 'text') {
+            for (const ann of block.annotations ?? []) {
+              if (ann.type === 'url_citation' && ann.url && isSafeExternalUrl(ann.url) && !seen.has(ann.url)) {
+                seen.add(ann.url);
+                sources.push({ url: ann.url, title: ann.title });
+              }
+            }
+          }
+        }
+      }
+    }
+
+    res.json({ summary, sources });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Grounded web search failed.';
+    console.error('Grounded web search error:', msg);
+    res.status(500).json({ error: `Web source search failed: ${msg}` });
   }
 });
 

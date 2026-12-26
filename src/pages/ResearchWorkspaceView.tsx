@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ExternalLink, Globe, Plus, Trash2, Check, X } from 'lucide-react';
+import { ExternalLink, Globe, Loader2, Plus, ShieldCheck, Sparkles, Trash2, Check, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import {
@@ -17,8 +17,15 @@ import {
   saveResearchSource,
 } from '../services/firestoreService';
 import { CommentThread } from '../components/CommentThread';
+import { QualityCheckModal } from '../components/QualityCheckModal';
 import { ConfirmDialog, EmptyState, PageHeader } from '../components/ui';
-import type { ConfidenceRating, ResearchEntry, ResearchReviewStatus } from '../types/models';
+import type {
+  ConfidenceRating,
+  DecisionEvaluationResult,
+  GroundedSourceResult,
+  ResearchEntry,
+  ResearchReviewStatus,
+} from '../types/models';
 
 export function ResearchWorkspaceView() {
   const { member } = useAuth();
@@ -59,6 +66,17 @@ export function ResearchWorkspaceView() {
   const [fcInput, setFcInput] = useState('');
   const [fcCategory, setFcCategory] = useState<string>(RESEARCH_CATEGORIES[0]);
   const [fcRunning, setFcRunning] = useState(false);
+
+  // Grounded Web Source Finder (gemini-helium + google_search)
+  const [webQuery, setWebQuery] = useState('');
+  const [webSearching, setWebSearching] = useState(false);
+  const [webResult, setWebResult] = useState<GroundedSourceResult | null>(null);
+
+  // Automated Quality Check (gemini-decision-2)
+  const [checkingEntry, setCheckingEntry] = useState<ResearchEntry | null>(null);
+  const [checkLoading, setCheckLoading] = useState(false);
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const [checkResult, setCheckResult] = useState<DecisionEvaluationResult | null>(null);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -180,6 +198,117 @@ export function ResearchWorkspaceView() {
     }
   };
 
+  const runGroundedSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!webQuery.trim()) return;
+    setWebSearching(true);
+    setWebResult(null);
+    try {
+      const token = await getAuthBearerToken();
+      const resp = await fetch('/api/research/grounded', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ query: webQuery.trim() }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        pushToast(data.error || 'Web source search failed.', 'error');
+        return;
+      }
+      setWebResult({
+        summary: String(data.summary || ''),
+        sources: Array.isArray(data.sources) ? data.sources : [],
+      });
+    } catch (err) {
+      pushToast(formatErrorMessage(err), 'error');
+    } finally {
+      setWebSearching(false);
+    }
+  };
+
+  const prefillFromWebSource = (url: string, titleText?: string) => {
+    resetForm();
+    setTitle((titleText || webQuery.trim()).slice(0, 180));
+    setSourceUrl(url);
+    setDescription(webQuery.trim());
+    setFindings(webResult?.summary || '');
+    setEvidenceType('Industry Report');
+    setReviewStatus('Under review');
+    setShowForm(true);
+  };
+
+  const runQualityCheck = async (entry: ResearchEntry) => {
+    setCheckingEntry(entry);
+    setCheckLoading(true);
+    setCheckError(null);
+    setCheckResult(null);
+    try {
+      const token = await getAuthBearerToken();
+      const resp = await fetch('/api/decisions/evaluate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          title: entry.title,
+          content: `${entry.description || ''}\n${entry.findings || ''}`.trim(),
+          sourceUrl: entry.sourceUrl || '',
+          evidenceType: entry.evidenceType || '',
+          country: entry.country,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || 'Quality check failed.');
+      setCheckResult(data as DecisionEvaluationResult);
+    } catch (err) {
+      setCheckError(err instanceof Error ? err.message : 'Quality check failed.');
+    } finally {
+      setCheckLoading(false);
+    }
+  };
+
+  const applyCheckRecommendation = async (categoryLabel: string, markValidated: boolean) => {
+    if (!checkingEntry || !member) return;
+    try {
+      await saveResearchEntry(
+        member,
+        {
+          title: checkingEntry.title,
+          category: categoryLabel.startsWith('Other') ? checkingEntry.category : categoryLabel,
+          country: checkingEntry.country,
+          description: checkingEntry.description,
+          findings: checkingEntry.findings,
+          sourceUrl: checkingEntry.sourceUrl,
+          sourcePublicationDate: checkingEntry.sourcePublicationDate,
+          retrievalDate: checkingEntry.retrievalDate,
+          evidenceType: checkingEntry.evidenceType,
+          confidenceRating: checkingEntry.confidenceRating,
+          reviewStatus: markValidated ? 'Validated' : checkingEntry.reviewStatus,
+          supportingDocIds: checkingEntry.supportingDocIds,
+        },
+        checkingEntry.id
+      );
+      pushToast(
+        markValidated ? 'Entry updated and marked Validated.' : 'Suggested category applied.',
+        'success'
+      );
+      if (selected?.id === checkingEntry.id) {
+        setSelected({
+          ...selected,
+          category: categoryLabel.startsWith('Other') ? selected.category : categoryLabel,
+          reviewStatus: markValidated ? 'Validated' : selected.reviewStatus,
+        });
+      }
+      setCheckingEntry(null);
+    } catch (err) {
+      pushToast(formatErrorMessage(err), 'error');
+    }
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -228,6 +357,68 @@ export function ResearchWorkspaceView() {
 
       {tab === 'entries' ? (
         <>
+          {canEditResearch && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <div className="flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-[#1d4ed8]" />
+                  <h2 className="text-sm font-semibold text-slate-900">Find Real Web Sources</h2>
+                </div>
+                <span className="text-[11px] text-slate-500">Live Google Search citations — saves straight to your form</span>
+              </div>
+              <form onSubmit={runGroundedSearch} className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={webQuery}
+                  onChange={(e) => setWebQuery(e.target.value)}
+                  placeholder="Ask e.g. India knee replacement cost vs United States accredited hospitals"
+                  className="flex-1 px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white"
+                />
+                <button
+                  type="submit"
+                  disabled={webSearching || !serverStatus.geminiConfigured || webQuery.trim().length < 4}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0b1528] rounded-lg hover:bg-slate-800 disabled:opacity-45 cursor-pointer shrink-0"
+                >
+                  {webSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
+                  <span>{webSearching ? 'Searching...' : 'Find Sources'}</span>
+                </button>
+              </form>
+
+              {webResult && (
+                <div className="mt-4 p-4 rounded-lg bg-slate-50 border border-slate-200 space-y-3">
+                  <div className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">{webResult.summary}</div>
+                  {webResult.sources.length > 0 && (
+                    <div className="space-y-1.5 pt-2 border-t border-slate-200">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                        Cited Sources (click Use to save as Step 1 entry)
+                      </div>
+                      {webResult.sources.map((src) => (
+                        <div key={src.url} className="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-md px-3 py-2">
+                          <a
+                            href={src.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs text-blue-700 hover:underline inline-flex items-center gap-1 min-w-0 truncate max-w-[75%]"
+                          >
+                            <span className="truncate">{src.title || src.url}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => prefillFromWebSource(src.url, src.title)}
+                            className="px-2.5 py-1 text-[11px] font-medium text-white bg-[#1d4ed8] rounded hover:bg-blue-800 cursor-pointer shrink-0"
+                          >
+                            Use in Entry
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap gap-3">
             <input
               type="search"
@@ -372,6 +563,18 @@ export function ResearchWorkspaceView() {
                         </button>
                         <div className="flex items-center gap-1 shrink-0">
                           {canEditResearch && (
+                            <button
+                              type="button"
+                              disabled={!serverStatus.decisionsReady}
+                              onClick={() => void runQualityCheck(entry)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#1d4ed8] hover:bg-blue-50 rounded disabled:opacity-40 cursor-pointer"
+                              title="Run automated quality check"
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              <span>Check</span>
+                            </button>
+                          )}
+                          {canEditResearch && (
                             <button type="button" onClick={() => openEdit(entry)} className="px-2 py-1 text-xs text-blue-700 hover:underline cursor-pointer">
                               Edit
                             </button>
@@ -425,6 +628,19 @@ export function ResearchWorkspaceView() {
                         >
                           Open source citation <ExternalLink className="w-3 h-3" />
                         </a>
+                      )}
+                      {canEditResearch && (
+                        <div className="pt-2">
+                          <button
+                            type="button"
+                            disabled={!serverStatus.decisionsReady}
+                            onClick={() => void runQualityCheck(selected)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1d4ed8] bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 disabled:opacity-45 cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Run Quality Check</span>
+                          </button>
+                        </div>
                       )}
                     </div>
                     <CommentThread targetType="research" targetId={selected.id} />
@@ -563,6 +779,16 @@ export function ResearchWorkspaceView() {
           }
         }}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <QualityCheckModal
+        open={Boolean(checkingEntry)}
+        entry={checkingEntry}
+        loading={checkLoading}
+        error={checkError}
+        result={checkResult}
+        onClose={() => setCheckingEntry(null)}
+        onApplyRecommendation={canEditResearch ? applyCheckRecommendation : undefined}
       />
     </div>
   );

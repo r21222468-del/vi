@@ -28,6 +28,7 @@ export type CommentTargetType = 'research' | 'document' | 'competitor' | 'provid
 export type RiskVerificationStatus = 'Unverified' | 'Under legal review' | 'Verified with source';
 
 export type NavPageId =
+  | 'hub'
   | 'dashboard'
   | 'research'
   | 'agents'
@@ -43,6 +44,44 @@ export type NavPageId =
   | 'activity'
   | 'team'
   | 'settings';
+
+export interface SemanticSearchResultItem {
+  id: string;
+  kind: 'research' | 'competitor' | 'provider' | 'risk' | 'document';
+  title: string;
+  subtitle: string;
+  snippet: string;
+  score: number;
+  pageId: NavPageId;
+  meta?: string;
+}
+
+export interface DecisionEvaluationResult {
+  hasCitation: { probability: number; confidence: number };
+  isPhiFree: { probability: number; confidence: number };
+  isInvestorReady: { probability: number; confidence: number };
+  suggestedCategory: {
+    key: string;
+    label: string;
+    confidence: number;
+    probabilities: Record<string, number>;
+  };
+  evidenceQuality: {
+    score: number;
+    maxScore: number;
+    normalized: number;
+    confidence: number;
+    topLabel: string;
+    legend: Record<string, string>;
+    probabilities: Record<string, number>;
+  };
+  model: string;
+}
+
+export interface GroundedSourceResult {
+  summary: string;
+  sources: Array<{ url: string; title?: string }>;
+}
 
 export interface InvestorVisibility {
   showDashboard: boolean;

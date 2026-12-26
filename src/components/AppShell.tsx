@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -6,6 +6,10 @@ import {
   Building2,
   Calculator,
   CalendarCheck,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Compass,
   FileText,
   FolderKanban,
   Globe2,
@@ -23,23 +27,32 @@ import {
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { ROLE_LABELS } from '../lib/constants';
+import { evaluateEmployeeWorkflow } from '../lib/workflow';
 import { markNotificationRead } from '../services/firestoreService';
 import type { NavPageId } from '../types/models';
 
-const NAV_ITEMS: Array<{
+const GUIDED_STEP_ITEMS: Array<{
+  id: NavPageId;
+  step: number;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { id: 'research', step: 1, label: 'Market Research', icon: SearchCheck },
+  { id: 'competitors', step: 2, label: 'Competitors', icon: BarChart3 },
+  { id: 'providers', step: 3, label: 'Hospitals', icon: Building2 },
+  { id: 'financials', step: 4, label: 'Financial Model', icon: Calculator },
+  { id: 'weekly', step: 5, label: 'Weekly Actuals', icon: CalendarCheck },
+];
+
+const ADVANCED_ITEMS: Array<{
   id: NavPageId;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   hideForInvestor?: boolean;
 }> = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'research', label: 'Research Workspace', icon: SearchCheck },
+  { id: 'dashboard', label: 'Analytics Dashboard', icon: LayoutDashboard },
   { id: 'agents', label: 'Five-Agent Analysis', icon: Bot },
-  { id: 'competitors', label: 'Competitor Intelligence', icon: BarChart3 },
   { id: 'market', label: 'Market Analysis', icon: Globe2 },
-  { id: 'providers', label: 'Provider CRM', icon: Building2, hideForInvestor: true },
-  { id: 'financials', label: 'Financial Model', icon: Calculator },
-  { id: 'weekly', label: 'Weekly Metrics', icon: CalendarCheck, hideForInvestor: true },
   { id: 'documents', label: 'Documents', icon: FileText },
   { id: 'tasks', label: 'Tasks & Collaboration', icon: FolderKanban, hideForInvestor: true },
   { id: 'investor', label: 'Investor Reports', icon: Activity },
@@ -48,6 +61,25 @@ const NAV_ITEMS: Array<{
   { id: 'team', label: 'Team Management', icon: Users, hideForInvestor: true },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
+
+const ALL_LABELS: Record<NavPageId, string> = {
+  hub: 'Visual Hub',
+  research: 'Step 1 · Market Research',
+  competitors: 'Step 2 · Competitors',
+  providers: 'Step 3 · Hospitals',
+  financials: 'Step 4 · Financial Model',
+  weekly: 'Step 5 · Weekly Actuals',
+  dashboard: 'Analytics Dashboard',
+  agents: 'Five-Agent Analysis',
+  market: 'Market Analysis',
+  documents: 'Documents',
+  tasks: 'Tasks & Collaboration',
+  investor: 'Investor Reports',
+  risk: 'Risk & Compliance',
+  activity: 'Activity Log',
+  team: 'Team Management',
+  settings: 'Settings',
+};
 
 export function AppShell({
   activePage,
@@ -59,13 +91,37 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const { member, user, logout } = useAuth();
-  const { isInvestor, notifications, syncError } = useWorkspace();
+  const {
+    isInvestor,
+    notifications,
+    syncError,
+    researchEntries,
+    competitors,
+    providers,
+    assumptions,
+    weeklyMetrics,
+  } = useWorkspace();
+
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const isAdvancedPage = ADVANCED_ITEMS.some((item) => item.id === activePage);
+  const [showAdvanced, setShowAdvanced] = useState(isAdvancedPage);
 
-  const visibleItems = NAV_ITEMS.filter((item) => !(isInvestor && item.hideForInvestor));
+  const workflow = useMemo(
+    () =>
+      evaluateEmployeeWorkflow({
+        researchEntries,
+        competitors,
+        providers,
+        assumptions,
+        weeklyMetrics,
+      }),
+    [researchEntries, competitors, providers, assumptions, weeklyMetrics]
+  );
+
+  const visibleAdvanced = ADVANCED_ITEMS.filter((item) => !(isInvestor && item.hideForInvestor));
   const unreadCount = notifications.filter((n) => !n.read).length;
-  const activeLabel = NAV_ITEMS.find((n) => n.id === activePage)?.label || 'Dashboard';
+  const activeLabel = ALL_LABELS[activePage] || 'Visual Hub';
 
   const handleSelect = (id: NavPageId) => {
     onNavigate(id);
@@ -88,27 +144,114 @@ export function AppShell({
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto py-3 px-2.5 space-y-0.5" aria-label="Primary navigation">
-        {visibleItems.map((item) => {
-          const Icon = item.icon;
-          const active = activePage === item.id;
-          return (
+      <nav className="flex-1 overflow-y-auto py-3 px-2.5 space-y-4" aria-label="Primary navigation">
+        {!isInvestor && (
+          <>
+            {/* Single Visual Command Center */}
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => handleSelect('hub')}
+                aria-current={activePage === 'hub' ? 'page' : undefined}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 text-[13px] font-semibold rounded-md transition-colors whitespace-nowrap text-left cursor-pointer ${
+                  activePage === 'hub'
+                    ? 'bg-[#1d4ed8] text-white'
+                    : 'bg-white/10 text-white hover:bg-white/15'
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Compass className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Visual Hub</span>
+                </span>
+                <span className="font-mono text-[11px] text-blue-200">
+                  {workflow.completedSteps}/{workflow.totalSteps}
+                </span>
+              </button>
+            </div>
+
+            {/* Easy Step-by-Step Guide */}
+            <div className="space-y-0.5">
+              <div className="px-3 pb-1 text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                Guided Steps
+              </div>
+              {GUIDED_STEP_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = activePage === item.id;
+                const evalStep = workflow.steps.find((s) => s.pageId === item.id);
+                const done = evalStep?.status === 'complete';
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleSelect(item.id)}
+                    aria-current={active ? 'page' : undefined}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-[13px] font-medium rounded-md transition-colors whitespace-nowrap text-left cursor-pointer ${
+                      active
+                        ? 'bg-[#1d4ed8] text-white'
+                        : 'text-slate-300 hover:bg-[#16253e] hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0 opacity-90" />
+                      <span className="truncate">
+                        {item.step}. {item.label}
+                      </span>
+                    </span>
+                    {done && (
+                      <CheckCircle2
+                        className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-emerald-200' : 'text-emerald-400'}`}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {/* All Tools (Collapsible for simplicity) */}
+        <div className="space-y-0.5">
+          {!isInvestor ? (
             <button
-              key={item.id}
               type="button"
-              onClick={() => handleSelect(item.id)}
-              aria-current={active ? 'page' : undefined}
-              className={`w-full flex items-center gap-3 px-3 py-2 text-[13px] font-medium rounded-md transition-colors whitespace-nowrap text-left cursor-pointer ${
-                active
-                  ? 'bg-[#1d4ed8] text-white'
-                  : 'text-slate-300 hover:bg-[#16253e] hover:text-white'
-              }`}
+              onClick={() => setShowAdvanced((v) => !v)}
+              className="w-full flex items-center justify-between px-3 py-1.5 text-[10px] font-mono uppercase tracking-wider text-slate-400 hover:text-slate-200 cursor-pointer"
             >
-              <Icon className="w-4 h-4 shrink-0 opacity-90" />
-              <span className="truncate">{item.label}</span>
+              <span>All Tools</span>
+              {showAdvanced || isAdvancedPage ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
             </button>
-          );
-        })}
+          ) : (
+            <div className="px-3 pb-1 text-[10px] font-mono uppercase tracking-wider text-slate-400">
+              Investor Access
+            </div>
+          )}
+
+          {(isInvestor || showAdvanced || isAdvancedPage) &&
+            visibleAdvanced.map((item) => {
+              const Icon = item.icon;
+              const active = activePage === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelect(item.id)}
+                  aria-current={active ? 'page' : undefined}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 text-[13px] font-medium rounded-md transition-colors whitespace-nowrap text-left cursor-pointer ${
+                    active
+                      ? 'bg-[#1d4ed8] text-white'
+                      : 'text-slate-300 hover:bg-[#16253e] hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0 opacity-90" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+        </div>
       </nav>
 
       <div className="p-3 border-t border-white/10 shrink-0">

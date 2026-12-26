@@ -48,7 +48,12 @@ interface WorkspaceContextValue {
   invites: TeamInvite[];
   loading: boolean;
   syncError: string | null;
-  serverStatus: { geminiConfigured: boolean; firecrawlConfigured: boolean };
+  serverStatus: {
+    geminiConfigured: boolean;
+    firecrawlConfigured: boolean;
+    embeddingsReady: boolean;
+    decisionsReady: boolean;
+  };
   canEditFinancials: boolean;
   canEditResearch: boolean;
   isFounder: boolean;
@@ -81,7 +86,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [invites, setInvites] = useState<TeamInvite[]>([]);
   const [loading, setLoading] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [serverStatus, setServerStatus] = useState({ geminiConfigured: false, firecrawlConfigured: false });
+  const [serverStatus, setServerStatus] = useState({
+    geminiConfigured: false,
+    firecrawlConfigured: false,
+    embeddingsReady: false,
+    decisionsReady: false,
+  });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const pushToast = (text: string, tone: ToastMessage['tone'] = 'info') => {
@@ -113,6 +123,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           setServerStatus({
             geminiConfigured: Boolean(data.geminiConfigured),
             firecrawlConfigured: Boolean(data.firecrawlConfigured),
+            embeddingsReady: Boolean(data.embeddingsReady ?? data.geminiConfigured),
+            decisionsReady: Boolean(data.decisionsReady ?? data.geminiConfigured),
           });
         }
       })
