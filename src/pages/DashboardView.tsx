@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -10,54 +10,70 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { SlidersHorizontal } from 'lucide-react';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { TARGET_COUNTRIES, TREATMENT_CATEGORIES } from '../lib/constants';
 import { calculateFinancialModel, formatCurrency, formatNumber } from '../lib/financialModel';
 import { filterAndCompareMetrics } from '../lib/metrics';
-import { EmptyState, PageHeader } from '../components/ui';
+import {
+  computeDashboardGoals,
+  DEFAULT_DASHBOARD_GOALS,
+  type DashboardGoalsConfig,
+} from '../lib/workspaceInsights';
+import { EmptyState, KpiCard, PageHeader } from '../components/ui';
 import type { NavPageId } from '../types/models';
 
-function KpiCard({
-  label,
-  value,
-  sub,
-  tone = 'neutral',
-}: {
-  label: string;
-  value: string;
-  sub?: string;
-  tone?: 'neutral' | 'actual' | 'projected';
-}) {
-  return (
-    <div className="bg-white border border-slate-200 rounded-lg p-4">
-      <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-        <span className="font-medium truncate">{label}</span>
-        {tone !== 'neutral' && (
-          <span className={tone === 'actual' ? 'text-emerald-700 font-medium' : 'text-blue-700 font-medium'}>
-            {tone === 'actual' ? 'Actual' : 'Projected'}
-          </span>
-        )}
-      </div>
-      <div className="mt-2 text-xl font-semibold font-mono tabular-nums text-slate-900">{value}</div>
-      {sub && <div className="mt-1 text-xs text-slate-500 tabular-nums">{sub}</div>}
-    </div>
-  );
-}
+const GOALS_STORAGE_KEY = 'medtravel_dashboard_goals_v1';
 
-function fmtDelta(delta: number | null): string {
-  if (delta === null || !Number.isFinite(delta)) return 'No prior period comparison';
+function fmtDelta(delta: number | null): { text: string; positive: boolean | null } {
+  if (delta === null || !Number.isFinite(delta)) {
+    return { text: 'No prior period comparison', positive: null };
+  }
   const sign = delta > 0 ? '+' : '';
-  return `${sign}${delta.toFixed(1)}% vs prior period`;
+  return {
+    text: `${sign}${delta.toFixed(1)}% vs prior period`,
+    positive: delta > 0 ? true : delta < 0 ? false : null,
+  };
 }
 
 export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) => void }) {
-  const { weeklyMetrics, assumptions, researchEntries, competitors, providers, risks, loading, isInvestor } =
-    useWorkspace();
+  const {
+    weeklyMetrics,
+    assumptions,
+    researchEntries,
+    competitors,
+    providers,
+    risks,
+    loading,
+    isFounder,
+    isInvestor,
+  } = useWorkspace();
 
   const [windowWeeks, setWindowWeeks] = useState<number | 'all'>('all');
   const [granularity, setGranularity] = useState<'weekly' | 'monthly'>('weekly');
   const [country, setCountry] = useState<string>('All Markets');
   const [category, setCategory] = useState<string>('All Specialties');
+  const [editingGoals, setEditingGoals] = useState(false);
+  const [goals, setGoals] = useState<DashboardGoalsConfig>(() => {
+    try {
+      const saved = window.localStorage.getItem(GOALS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<DashboardGoalsConfig>;
+        return { ...DEFAULT_DASHBOARD_GOALS, ...parsed };
+      }
+    } catch {
+      // Fallback to default targets
+    }
+    return DEFAULT_DASHBOARD_GOALS;
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(GOALS_STORAGE_KEY, JSON.stringify(goals));
+    } catch {
+      // Ignore storage error
+    }
+  }, [goals]);
 
   const { comparison, chartSeries } = useMemo(
     () => filterAndCompareMetrics(weeklyMetrics, { country, category, windowWeeks, granularity }),
@@ -73,11 +89,29 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
   const validatedResearchCount = researchEntries.filter((r) => r.reviewStatus === 'Validated').length;
   const partneredCount = providers.filter((p) => p.partnershipStatus === 'Partnered').length;
 
+  const goalItems = useMemo(
+    () =>
+      computeDashboardGoals({
+        goals,
+        validatedResearchCount,
+        partneredHospitalsCount: partneredCount,
+        loggedWeeksCount: weeklyMetrics.length,
+        qualifiedLeadsCount: comparison.current.qualifiedLeads,
+        includeHospitals: !isInvestor,
+      }),
+    [goals, validatedResearchCount, partneredCount, weeklyMetrics.length, comparison.current.qualifiedLeads, isInvestor]
+  );
+
+  const leadsDelta = fmtDelta(comparison.leadsDeltaPct);
+  const completedDelta = fmtDelta(comparison.completedDeltaPct);
+  const revenueDelta = fmtDelta(comparison.revenueDeltaPct);
+  const spendDelta = fmtDelta(comparison.spendDeltaPct);
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Executive Validation Dashboard"
-        description="Live operational actuals separated strictly from modeled financial projections. No placeholder business figures are displayed."
+        description="Live operational actuals strictly separated from modeled Base projections. Track pilot goals against verified workspace records."
         actions={
           !isInvestor && (
             <>
@@ -156,28 +190,135 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
         </select>
       </div>
 
+      {/* Pilot Validation Goals Tracker */}
+      <section aria-labelledby="goals-heading" className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="goals-heading" className="text-sm font-semibold text-slate-900">
+              Validation Milestone Targets
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Compare verified workspace progress against your current pilot targets.
+            </p>
+          </div>
+          {isFounder && (
+            <button
+              type="button"
+              onClick={() => setEditingGoals((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              {editingGoals ? 'Done Editing' : 'Edit Targets'}
+            </button>
+          )}
+        </div>
+
+        {editingGoals && isFounder && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 p-3 bg-slate-50 border border-slate-200 rounded-md">
+            {(
+              [
+                ['validatedResearchTarget', 'Validated Research'],
+                ['partneredHospitalsTarget', 'Partnered Hospitals'],
+                ['loggedWeeksTarget', 'Weeks Logged'],
+                ['qualifiedLeadsTarget', 'Qualified Leads'],
+              ] as Array<[keyof DashboardGoalsConfig, string]>
+            ).map(([key, label]) => (
+              <label key={key} className="block text-xs text-slate-700">
+                <span className="font-medium">{label}</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100000}
+                  value={goals[key]}
+                  onChange={(e) =>
+                    setGoals((prev) => ({
+                      ...prev,
+                      [key]: Math.max(1, Number(e.target.value) || 1),
+                    }))
+                  }
+                  className="mt-1 w-full px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded bg-white"
+                />
+              </label>
+            ))}
+          </div>
+        )}
+
+        <div className={`grid grid-cols-1 sm:grid-cols-2 ${isInvestor ? 'lg:grid-cols-3' : 'lg:grid-cols-4'} gap-4`}>
+          {goalItems.map((item) => (
+            <div key={item.id} className="space-y-2">
+              <div className="flex items-baseline justify-between gap-2 text-xs">
+                <span className="font-medium text-slate-700 truncate">{item.label}</span>
+                <span className="font-mono tabular-nums text-slate-900 font-semibold shrink-0">
+                  {formatNumber(item.actual)} / {formatNumber(item.target)}
+                </span>
+              </div>
+              <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    item.met ? 'bg-emerald-600' : 'bg-[#1d4ed8]'
+                  }`}
+                  style={{ width: `${item.pct}%` }}
+                />
+              </div>
+              <div className="text-[11px] text-slate-500 tabular-nums">
+                {item.met ? 'Target reached' : `${item.pct}% of target`}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
       {/* Section 1: Actual Performance KPIs */}
       <section aria-labelledby="actuals-heading">
         <div className="flex items-baseline justify-between mb-3">
           <h2 id="actuals-heading" className="text-sm font-semibold text-slate-900">
             Actual Operating Performance
           </h2>
-          <span className="text-xs text-slate-500">
+          <span className="text-xs text-slate-500 tabular-nums">
             {comparison.current.weekCount} reporting {comparison.current.weekCount === 1 ? 'week' : 'weeks'} logged
           </span>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
           <KpiCard
-            label="International Enquiries"
-            value={formatNumber(comparison.current.totalEnquiries)}
-            sub="Logged actual enquiries"
+            label="Actual Revenue"
+            value={formatCurrency(comparison.current.actualRevenue)}
+            sub={revenueDelta.text}
+            deltaPositive={revenueDelta.positive}
             tone="actual"
+          />
+          <KpiCard
+            label="Marketing Spend"
+            value={formatCurrency(comparison.current.marketingSpend)}
+            sub={spendDelta.text}
+            deltaPositive={spendDelta.positive === null ? null : !spendDelta.positive}
+            tone="actual"
+          />
+          <KpiCard
+            label="Net After Marketing"
+            value={formatCurrency(comparison.current.netAfterMarketing)}
+            sub="Revenue minus ad spend"
+            tone={comparison.current.netAfterMarketing < 0 ? 'warning' : 'actual'}
+            metaLabel="Actual"
           />
           <KpiCard
             label="Qualified Leads"
             value={formatNumber(comparison.current.qualifiedLeads)}
-            sub={fmtDelta(comparison.leadsDeltaPct)}
+            sub={leadsDelta.text}
+            deltaPositive={leadsDelta.positive}
+            tone="actual"
+          />
+          <KpiCard
+            label="Completed Treatments"
+            value={formatNumber(comparison.current.completedTreatments)}
+            sub={completedDelta.text}
+            deltaPositive={completedDelta.positive}
+            tone="actual"
+          />
+          <KpiCard
+            label="International Enquiries"
+            value={formatNumber(comparison.current.totalEnquiries)}
+            sub="Logged actual enquiries"
             tone="actual"
           />
           <KpiCard
@@ -189,25 +330,7 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
           <KpiCard
             label="Bookings Confirmed"
             value={formatNumber(comparison.current.bookings)}
-            sub="Actual confirmed bookings"
-            tone="actual"
-          />
-          <KpiCard
-            label="Completed Treatments"
-            value={formatNumber(comparison.current.completedTreatments)}
-            sub={fmtDelta(comparison.completedDeltaPct)}
-            tone="actual"
-          />
-          <KpiCard
-            label="Actual Revenue Collected"
-            value={formatCurrency(comparison.current.actualRevenue)}
-            sub={fmtDelta(comparison.revenueDeltaPct)}
-            tone="actual"
-          />
-          <KpiCard
-            label="Marketing Expenditure"
-            value={formatCurrency(comparison.current.marketingSpend)}
-            sub={fmtDelta(comparison.spendDeltaPct)}
+            sub="Confirmed bookings"
             tone="actual"
           />
           <KpiCard
@@ -217,15 +340,9 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
             tone="actual"
           />
           <KpiCard
-            label="Cost per Completed Patient"
+            label="Cost per Completed Case"
             value={formatCurrency(comparison.current.costPerCompletedPatient)}
-            sub="Spend ÷ completed treatments"
-            tone="actual"
-          />
-          <KpiCard
-            label="Net After Marketing"
-            value={formatCurrency(comparison.current.netAfterMarketing)}
-            sub="Actual revenue − ad spend"
+            sub="Spend ÷ completed cases"
             tone="actual"
           />
         </div>
@@ -246,14 +363,19 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
           <KpiCard
             label="Projected Monthly Revenue"
             value={projected ? formatCurrency(projected.grossRevenue) : '—'}
-            sub={projected ? `${formatNumber(projected.completedPatients, 1)} modeled patients / mo` : 'Configure Base scenario'}
+            sub={
+              projected
+                ? `${formatNumber(projected.completedPatients, 1)} modeled patients / mo`
+                : 'Configure Base scenario'
+            }
             tone="projected"
           />
           <KpiCard
             label="Operating Profit / Loss"
             value={projected ? formatCurrency(projected.operatingResult) : '—'}
             sub={projected ? `Margin ${projected.operatingMarginPct.toFixed(1)}%` : 'Configure Base scenario'}
-            tone="projected"
+            tone={projected && projected.operatingResult < 0 ? 'danger' : 'projected'}
+            metaLabel="Projected"
           />
           <KpiCard
             label="Break-even Leads"
@@ -271,7 +393,12 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
                   ? 'Contribution per lead ≤ $0'
                   : 'Leads required per month'
             }
-            tone="projected"
+            tone={
+              projected?.breakEvenStatus === 'non_positive_unit_economics'
+                ? 'danger'
+                : 'projected'
+            }
+            metaLabel="Projected"
           />
         </div>
       </section>
@@ -285,6 +412,8 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
           description="Actual revenue, lead funnel trends, and period comparisons will appear here once you log your first weekly operating report."
           actionLabel={!isInvestor ? 'Log First Week' : undefined}
           onAction={!isInvestor ? () => onNavigate('weekly') : undefined}
+          secondaryLabel={!isInvestor ? 'Open Financial Model' : undefined}
+          onSecondaryAction={!isInvestor ? () => onNavigate('financials') : undefined}
         />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -309,7 +438,9 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
 
           <div className="bg-white border border-slate-200 rounded-lg p-5">
             <h3 className="text-sm font-semibold text-slate-900">Actual Revenue vs Marketing Spend</h3>
-            <p className="text-xs text-slate-500 mt-0.5">USD collected vs expenditure per {granularity === 'weekly' ? 'week' : 'month'}</p>
+            <p className="text-xs text-slate-500 mt-0.5">
+              USD collected vs expenditure per {granularity === 'weekly' ? 'week' : 'month'}
+            </p>
             <div className="h-64 mt-4">
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={chartSeries}>
@@ -327,29 +458,45 @@ export function DashboardView({ onNavigate }: { onNavigate: (page: NavPageId) =>
       )}
 
       {/* Validation Progress Strip */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-2 md:grid-cols-4 gap-6">
-        <div>
-          <div className="text-xs text-slate-500">Research Validated</div>
+      <div className={`bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-2 ${isInvestor ? 'md:grid-cols-3' : 'md:grid-cols-4'} gap-6`}>
+        <button
+          type="button"
+          onClick={() => onNavigate('research')}
+          className="text-left group cursor-pointer"
+        >
+          <div className="text-xs text-slate-500 group-hover:text-[#1d4ed8] transition-colors">Research Validated</div>
           <div className="mt-1 font-mono tabular-nums text-lg font-semibold text-slate-900">
             {validatedResearchCount} / {researchEntries.length}
           </div>
-        </div>
-        <div>
-          <div className="text-xs text-slate-500">Competitors Tracked</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('competitors')}
+          className="text-left group cursor-pointer"
+        >
+          <div className="text-xs text-slate-500 group-hover:text-[#1d4ed8] transition-colors">Competitors Tracked</div>
           <div className="mt-1 font-mono tabular-nums text-lg font-semibold text-slate-900">{competitors.length}</div>
-        </div>
+        </button>
         {!isInvestor && (
-          <div>
-            <div className="text-xs text-slate-500">Hospital Partners</div>
+          <button
+            type="button"
+            onClick={() => onNavigate('providers')}
+            className="text-left group cursor-pointer"
+          >
+            <div className="text-xs text-slate-500 group-hover:text-[#1d4ed8] transition-colors">Hospital Partners</div>
             <div className="mt-1 font-mono tabular-nums text-lg font-semibold text-slate-900">
               {partneredCount} / {providers.length}
             </div>
-          </div>
+          </button>
         )}
-        <div>
-          <div className="text-xs text-slate-500">Risks Logged</div>
+        <button
+          type="button"
+          onClick={() => onNavigate('risk')}
+          className="text-left group cursor-pointer"
+        >
+          <div className="text-xs text-slate-500 group-hover:text-[#1d4ed8] transition-colors">Risks Logged</div>
           <div className="mt-1 font-mono tabular-nums text-lg font-semibold text-slate-900">{risks.length}</div>
-        </div>
+        </button>
       </div>
     </div>
   );

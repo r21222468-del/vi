@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   BarChart3,
+  BookOpen,
   Bot,
   Building2,
   Calculator,
@@ -19,18 +20,23 @@ import {
   LogOut,
   Menu,
   Rocket,
+  Search,
   SearchCheck,
   Settings,
   ShieldAlert,
   Users,
   X,
   Bell,
+  Rows3,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { usePreferences } from '../contexts/PreferencesContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { ROLE_LABELS } from '../lib/constants';
 import { evaluateEmployeeWorkflow } from '../lib/workflow';
 import { markNotificationRead } from '../services/firestoreService';
+import { GlobalSearchModal } from './GlobalSearchModal';
+import { TrainingWalkthroughModal } from './TrainingWalkthroughModal';
 import type { NavPageId } from '../types/models';
 
 const GUIDED_STEP_ITEMS: Array<{
@@ -96,6 +102,7 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const { member, user, logout } = useAuth();
+  const { density, toggleDensity } = usePreferences();
   const {
     isInvestor,
     notifications,
@@ -109,8 +116,21 @@ export function AppShell({
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [trainingOpen, setTrainingOpen] = useState(false);
   const isAdvancedPage = ADVANCED_ITEMS.some((item) => item.id === activePage);
   const [showAdvanced, setShowAdvanced] = useState(isAdvancedPage);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const workflow = useMemo(
     () =>
@@ -332,6 +352,36 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 relative">
+            <button
+              type="button"
+              onClick={() => setSearchOpen(true)}
+              aria-label="Search workspace"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 border border-slate-200 rounded-md hover:bg-slate-200/70 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">Search</span>
+              <span className="hidden lg:inline text-[10px] font-mono text-slate-400">⌘K</span>
+            </button>
+            <button
+              type="button"
+              onClick={toggleDensity}
+              aria-label={`Switch table density (currently ${density})`}
+              title={`Table density: ${density === 'compact' ? 'Compact' : 'Comfortable'}`}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Rows3 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden xl:inline">{density === 'compact' ? 'Compact' : 'Comfortable'}</span>
+            </button>
+            {!isInvestor && (
+              <button
+                type="button"
+                onClick={() => setTrainingOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">Training</span>
+              </button>
+            )}
             {!isInvestor && onOpenWizard && (
               <button
                 type="button"
@@ -410,6 +460,17 @@ export function AppShell({
           {children}
         </main>
       </div>
+
+      <GlobalSearchModal
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onNavigate={onNavigate}
+      />
+      <TrainingWalkthroughModal
+        open={trainingOpen}
+        onClose={() => setTrainingOpen(false)}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 }

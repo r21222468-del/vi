@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { PreferencesProvider } from './contexts/PreferencesContext';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { WorkspaceProvider, useWorkspace } from './contexts/WorkspaceContext';
 import { AuthScreen } from './components/AuthScreen';
@@ -153,11 +154,13 @@ function WorkspaceRouter() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <AuthProvider>
-        <WorkspaceProvider>
-          <WorkspaceRouter />
-        </WorkspaceProvider>
-      </AuthProvider>
+      <PreferencesProvider>
+        <AuthProvider>
+          <WorkspaceProvider>
+            <WorkspaceRouter />
+          </WorkspaceProvider>
+        </AuthProvider>
+      </PreferencesProvider>
     </ErrorBoundary>
   );
 }

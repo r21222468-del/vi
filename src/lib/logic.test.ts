@@ -386,3 +386,615 @@ test('evaluateValueChain computes corridor risk boost, ethical flags, overrides,
   assert.equal(getSeverityBand(10, false), 'Low');
 });
 
+import {
+  classifyMarketQuadrant,
+  computeHospitalScorecard,
+  computeTripBudget,
+  evaluateMarketMatrix,
+  formatBudgetBandBlock,
+  generateViabilityReport,
+  parseBudgetBands,
+  stripBudgetBandBlock,
+} from './selectionTools';
+
+test('computeHospitalScorecard computes weighted 0-100 score and tier', () => {
+  assert.equal(computeHospitalScorecard(undefined).tier, 'Unrated');
+  const top = computeHospitalScorecard({
+    accreditation: 5,
+    quoteSla: 4,
+    priceTransparency: 5,
+    intlDesk: 4,
+    specialtyFit: 5,
+  });
+  // (5*0.25 + 4*0.2 + 5*0.2 + 4*0.2 + 5*0.15) = 4.6 -> 4.6/5 = 92
+  assert.equal(top.weightedScore, 92);
+  assert.equal(top.tier, 'Top Pick');
+
+  const partial = computeHospitalScorecard({ accreditation: 2, quoteSla: 2 });
+  assert.equal(partial.weightedScore, 40);
+  assert.equal(partial.tier, 'Needs Review');
+});
+
+test('evaluateMarketMatrix classifies quadrants and merges real research/weekly counts', () => {
+  assert.equal(classifyMarketQuadrant(70, 24), 'Launch First');
+  assert.equal(classifyMarketQuadrant(88, 68), 'High Reward / High Friction');
+  assert.equal(classifyMarketQuadrant(45, 30), 'Opportunistic');
+  assert.equal(classifyMarketQuadrant(40, 75), 'Deprioritize');
+
+  const rows = evaluateMarketMatrix({
+    researchEntries: [
+      {
+        id: 'r1',
+        projectId: 'medtravel-main',
+        title: 'UK waitlists',
+        category: 'A. Market',
+        country: 'United Kingdom',
+        confidenceRating: 'High',
+        researcherUid: 'u1',
+        researcherName: 'Emp',
+        reviewStatus: 'Validated',
+      },
+    ],
+    weeklyMetrics: [
+      {
+        id: '2026-W50',
+        projectId: 'medtravel-main',
+        reportingWeek: '2026-W50',
+        country: 'United Kingdom',
+        newEnquiries: 10,
+        qualifiedLeads: 6,
+        providerQuotesRequested: 2,
+        bookingsConfirmed: 1,
+        treatmentsCompleted: 0,
+        actualRevenueUsd: 0,
+        marketingSpendUsd: 100,
+        createdBy: 'u1',
+        updatedBy: 'u1',
+        updatedByName: 'Emp',
+      },
+    ],
+  });
+  const uk = rows.find((r) => r.country === 'United Kingdom');
+  assert.equal(uk?.researchCount, 1);
+  assert.equal(uk?.validatedResearchCount, 1);
+  assert.equal(uk?.weeklyLeads, 6);
+  assert.equal(uk?.weeklyBookings, 1);
+});
+
+test('computeTripBudget calculates all-in cost, savings, and affordability status', () => {
+  const ready = computeTripBudget({
+    procedureUsd: 8000,
+    coordinationFeeUsd: 1500,
+    roundTripFlightUsd: 1600,
+    companionFlightUsd: 1600,
+    lodgingUsd: 1300,
+    contingencyPct: 10,
+    homeCountryCostUsd: 45000,
+    availableBudgetUsd: 18000,
+  });
+  assert.equal(ready.subtotalUsd, 14000);
+  assert.equal(ready.contingencyUsd, 1400);
+  assert.equal(ready.totalTripUsd, 15400);
+  assert.equal(ready.savingsUsd, 29600);
+  assert.equal(ready.affordabilityStatus, 'Ready');
+
+  const gap = computeTripBudget({
+    procedureUsd: 8000,
+    coordinationFeeUsd: 1500,
+    roundTripFlightUsd: 1600,
+    companionFlightUsd: 0,
+    lodgingUsd: 900,
+    contingencyPct: 0,
+    homeCountryCostUsd: 30000,
+    availableBudgetUsd: 9000,
+  });
+  assert.equal(gap.affordabilityStatus, 'Gap — Financing Needed');
+  assert.equal(gap.budgetGapUsd, 3000);
+});
+
+test('budget band block formats, parses, and strips cleanly', () => {
+  const block = formatBudgetBandBlock({ readyCash: 5, financingNeeded: 3, underBudget: 2, unknown: 1 });
+  const combined = `Strong week. ${block}`;
+  assert.deepEqual(parseBudgetBands(combined), {
+    readyCash: 5,
+    financingNeeded: 3,
+    underBudget: 2,
+    unknown: 1,
+  });
+  assert.equal(stripBudgetBandBlock(combined), 'Strong week.');
+});
+
+test('generateViabilityReport flags negative economics as No-Go and missing data as Caution', () => {
+  const noGo = generateViabilityReport({
+    corridorId: 'us_india',
+    assumptions: {
+      base: {
+        id: 'base',
+        projectId: 'medtravel-main',
+        scenario: 'base',
+        qualifiedLeadsPerMonth: 100,
+        bookingConversionPct: 5,
+        treatmentCompletionPct: 50,
+        coordinationFeeUsd: 500,
+        directVariableCostUsd: 400,
+        marketingCostPerLeadUsd: 40,
+        fixedOverheadPerMonthUsd: 5000,
+        updatedBy: 'u1',
+        updatedByName: 'Founder',
+      },
+    },
+    researchEntries: [],
+    providers: [],
+    competitors: [],
+    weeklyMetrics: [],
+  });
+  assert.equal(noGo.verdict, 'No-Go / Fix Economics First');
+
+  const caution = generateViabilityReport({
+    corridorId: 'me_india',
+    assumptions: {},
+    researchEntries: [],
+    providers: [],
+    competitors: [],
+    weeklyMetrics: [],
+  });
+  assert.equal(caution.verdict, 'Caution — Key Gaps Open');
+  assert.ok(caution.topRisks.length === 5);
+});
+
+import {
+  buildFounderReviewQueue,
+  buildTravelChecklist,
+  computeHypothesisVsActuals,
+  evaluateHospitalSla,
+  evaluatePilotGates,
+  screenPatientLead,
+} from './pilotTools';
+
+test('computeHypothesisVsActuals flags lagging weekly conversion against hypotheses', () => {
+  const res = computeHypothesisVsActuals({
+    corridorId: 'us_india',
+    baseAssumption: {
+      id: 'base',
+      projectId: 'medtravel-main',
+      scenario: 'base',
+      qualifiedLeadsPerMonth: 100,
+      bookingConversionPct: 25,
+      treatmentCompletionPct: 80,
+      coordinationFeeUsd: 1500,
+      directVariableCostUsd: 300,
+      marketingCostPerLeadUsd: 40,
+      fixedOverheadPerMonthUsd: 5000,
+      updatedBy: 'u1',
+      updatedByName: 'Founder',
+    },
+    weeklyMetrics: [
+      {
+        id: '2026-W50',
+        projectId: 'medtravel-main',
+        reportingWeek: '2026-W50',
+        newEnquiries: 100,
+        qualifiedLeads: 20,
+        providerQuotesRequested: 10,
+        bookingsConfirmed: 1, // 5% vs 25% hypothesis -> lagging
+        treatmentsCompleted: 0,
+        actualRevenueUsd: 0,
+        marketingSpendUsd: 500,
+        createdBy: 'u1',
+        updatedBy: 'u1',
+        updatedByName: 'Emp',
+      },
+    ],
+  });
+  assert.equal(res.hasActuals, true);
+  assert.ok(res.lagCount >= 1);
+});
+
+test('screenPatientLead enforces ethical stop on urgent red-flag cases and scores ready leads green', () => {
+  const stop = screenPatientLead(
+    {
+      corridor: 'United States',
+      specialty: 'Cardiac',
+      budgetReadiness: 'ready_cash',
+      visaStatus: 'valid_passport_ready',
+      urgency: 'urgent_red_flag',
+      companionAvailable: true,
+    },
+    [],
+    {}
+  );
+  assert.equal(stop.ethicalStop, true);
+  assert.equal(stop.tier, 'Red — Stop / Refer Locally');
+
+  const green = screenPatientLead(
+    {
+      corridor: 'United States',
+      specialty: 'Orthopedics',
+      budgetReadiness: 'ready_cash',
+      visaStatus: 'valid_passport_ready',
+      urgency: 'elective_planned',
+      companionAvailable: true,
+    },
+    [
+      {
+        id: 'p1',
+        projectId: 'medtravel-main',
+        name: 'Apollo',
+        city: 'Chennai',
+        specialties: 'Orthopedics',
+        partnershipStatus: 'Partnered',
+        updatedBy: 'u1',
+      },
+    ],
+    { p1: { accreditation: 5, quoteSla: 5, priceTransparency: 5, intlDesk: 5, specialtyFit: 5 } }
+  );
+  assert.equal(green.ethicalStop, false);
+  assert.equal(green.tier, 'Green — Ready to Quote');
+  assert.equal(green.recommendedHospitals.length, 1);
+});
+
+test('evaluateHospitalSla, evaluatePilotGates, travel checklist, and review queue work accurately', () => {
+  assert.equal(evaluateHospitalSla({ targetSlaHrs: 24, quotesSent: 3, avgTurnaroundHrs: 18 }).status, 'Meeting SLA');
+  assert.equal(evaluateHospitalSla({ targetSlaHrs: 24, quotesSent: 3, avgTurnaroundHrs: 28 }).status, 'At Risk');
+  assert.equal(evaluateHospitalSla({ targetSlaHrs: 24, quotesSent: 3, avgTurnaroundHrs: 48 }).status, 'Breached');
+
+  const gates = evaluatePilotGates({
+    researchEntries: [],
+    providers: [],
+    scorecards: {},
+    risks: [],
+    manualSignoffs: { gate_no_phi: true },
+  });
+  assert.equal(gates.length, 8);
+  assert.equal(gates.find((g) => g.id === 'gate_no_phi')?.verified, true);
+  assert.ok(buildTravelChecklist('United States → India').length === 4);
+
+  const queue = buildFounderReviewQueue({
+    stepWorkflows: {
+      'step-1': {
+        id: 'step-1',
+        projectId: 'medtravel-main',
+        stepId: 'step-1',
+        approvalStatus: 'submitted',
+        dueDate: '2020-01-01',
+        submittedByName: 'Emp',
+        updatedBy: 'u2',
+        updatedByName: 'Emp',
+      },
+    },
+    researchSources: [],
+    risks: [],
+    providers: [],
+    todayIso: '2026-12-25',
+  });
+  assert.ok(queue.some((i) => i.kind === 'step_approval'));
+  assert.ok(queue.some((i) => i.kind === 'step_overdue'));
+});
+
+import {
+  buildCashRunwaySeries,
+  buildFiveCorridorScorecard,
+  buildGlobalSearchResults,
+  buildPilotLegalTemplates,
+  buildRiskHeatmap,
+  buildWeeklyTrendSeries,
+  evaluateChannelRoi,
+  evaluateWeeklyCacAlert,
+  generateWeeklyExecutiveSummary,
+} from './pilotAnalytics';
+
+test('weekly trend series, CAC alert, and summary generator compute accurate metrics', () => {
+  const weeks = [
+    {
+      id: '2026-W49',
+      projectId: 'medtravel-main',
+      reportingWeek: '2026-W49',
+      country: 'United States',
+      newEnquiries: 50,
+      qualifiedLeads: 10,
+      providerQuotesRequested: 4,
+      bookingsConfirmed: 1,
+      treatmentsCompleted: 0,
+      actualRevenueUsd: 0,
+      marketingSpendUsd: 2000,
+      notes: `Steady ${formatBudgetBandBlock({ readyCash: 3, financingNeeded: 4, underBudget: 2, unknown: 1 })}`,
+      createdBy: 'u1',
+      updatedBy: 'u1',
+      updatedByName: 'Founder',
+    },
+  ];
+  const series = buildWeeklyTrendSeries(weeks);
+  assert.equal(series[0].qualRatePct, 20);
+  assert.equal(series[0].bookingConvPct, 10);
+  assert.equal(series[0].cacUsd, 2000);
+  assert.equal(series[0].readyCash, 3);
+
+  const alert = evaluateWeeklyCacAlert(weeks, {
+    id: 'base',
+    projectId: 'medtravel-main',
+    scenario: 'base',
+    qualifiedLeadsPerMonth: 50,
+    bookingConversionPct: 15,
+    treatmentCompletionPct: 80,
+    coordinationFeeUsd: 1500,
+    directVariableCostUsd: 300, // contribution = 1200 < CAC 2000
+    marketingCostPerLeadUsd: 40,
+    fixedOverheadPerMonthUsd: 5000,
+    updatedBy: 'u1',
+    updatedByName: 'Founder',
+  });
+  assert.equal(alert.severity, 'critical');
+  const summary = generateWeeklyExecutiveSummary(weeks);
+  assert.ok(summary.includes('2026-W49'));
+});
+
+test('risk heatmap, corridor scorecard, cash runway, channel ROI, search, and legal pack work cleanly', () => {
+  const heat = buildRiskHeatmap([
+    {
+      id: 'rk1',
+      projectId: 'medtravel-main',
+      domain: 'Legal',
+      country: 'United States',
+      title: 'Referral Fee Rule',
+      likelihood: 'High',
+      impact: 'High',
+      verificationStatus: 'Unverified',
+      updatedBy: 'u1',
+    },
+  ]);
+  assert.equal(heat['High_High'].length, 1);
+
+  const corridors = buildFiveCorridorScorecard({
+    valueChainStates: {},
+    researchEntries: [],
+    weeklyMetrics: [],
+    monthlyBaseRevenueUsd: 30000,
+  });
+  assert.equal(corridors.length, 5);
+
+  const runway = buildCashRunwaySeries({ startingCashUsd: 30000, monthlyNetOperatingUsd: -10000, months: 6 });
+  assert.equal(runway.cashFlowPositive, false);
+  assert.equal(runway.runwayMonths, 3);
+
+  const roi = evaluateChannelRoi({
+    channelName: 'Search',
+    monthlyBudgetUsd: 4000,
+    estimatedCplUsd: 40,
+    bookingConvPct: 10,
+    completionPct: 80,
+    coordinationFeeUsd: 1500,
+    directVariableCostUsd: 300,
+  });
+  assert.equal(roi.leads, 100);
+  assert.equal(roi.bookings, 10);
+  assert.equal(roi.completed, 8);
+  assert.equal(roi.netContributionUsd, 5600);
+
+  const hits = buildGlobalSearchResults({
+    query: 'apollo',
+    isInvestor: false,
+    researchEntries: [],
+    competitors: [],
+    providers: [{ id: 'p1', projectId: 'medtravel-main', name: 'Apollo Chennai', city: 'Chennai', partnershipStatus: 'Partnered', updatedBy: 'u1' }],
+    risks: [],
+    tasks: [],
+    documents: [],
+  });
+  assert.equal(hits.some((h) => h.kind === 'Hospital' && h.title === 'Apollo Chennai'), true);
+
+  const investorHits = buildGlobalSearchResults({
+    query: 'apollo',
+    isInvestor: true,
+    researchEntries: [],
+    competitors: [],
+    providers: [{ id: 'p1', projectId: 'medtravel-main', name: 'Apollo Chennai', city: 'Chennai', partnershipStatus: 'Partnered', updatedBy: 'u1' }],
+    risks: [],
+    tasks: [],
+    documents: [],
+  });
+  assert.equal(investorHits.some((h) => h.kind === 'Hospital'), false);
+
+  assert.equal(buildPilotLegalTemplates().length, 3);
+});
+
+import { activityLogsToCsv } from './exports';
+import {
+  autoDraftQuarterlyInvestorReport,
+  buildCombinedStressTestSummary,
+  buildInvestorSafeMilestones,
+  buildLiveAgentContext,
+  buildRolePermissionMatrix,
+  computeDashboardGoals,
+  computeMemberWorkloads,
+  DEFAULT_DASHBOARD_GOALS,
+  extractActionableLines,
+  filterActivityLogs,
+  filterRoleChangeLogs,
+} from './workspaceInsights';
+
+test('buildLiveAgentContext excludes hospital pipeline for investors and includes actuals', () => {
+  const baseArgs = {
+    assumptions: {},
+    weeklyMetrics: [
+      {
+        id: '2026-W50',
+        projectId: 'medtravel-main',
+        reportingWeek: '2026-W50',
+        newEnquiries: 10,
+        qualifiedLeads: 5,
+        providerQuotesRequested: 2,
+        bookingsConfirmed: 1,
+        treatmentsCompleted: 1,
+        actualRevenueUsd: 1500,
+        marketingSpendUsd: 300,
+        createdBy: 'u1',
+        updatedBy: 'u1',
+        updatedByName: 'Founder',
+      },
+    ],
+    researchEntries: [],
+    competitors: [],
+    providers: [
+      {
+        id: 'p1',
+        projectId: 'medtravel-main',
+        name: 'Apollo',
+        city: 'Chennai',
+        partnershipStatus: 'Partnered' as const,
+        updatedBy: 'u1',
+      },
+    ],
+    risks: [],
+  };
+
+  const founderCtx = buildLiveAgentContext({ ...baseArgs, isInvestor: false });
+  assert.equal(founderCtx.counts.providerCount, 1);
+  assert.ok(founderCtx.researchSummary.includes('Hospital Pipeline'));
+  assert.ok(founderCtx.financialSnapshot.includes('$1,500'));
+
+  const invCtx = buildLiveAgentContext({ ...baseArgs, isInvestor: true });
+  assert.equal(invCtx.counts.providerCount, 0);
+  assert.ok(!invCtx.researchSummary.includes('Hospital Pipeline'));
+});
+
+test('buildCombinedStressTestSummary and extractActionableLines roll up saved agent runs cleanly', () => {
+  const lines = extractActionableLines('- First major risk item here\n2. Second risk item to track\nShort');
+  assert.deepEqual(lines, ['First major risk item here', 'Second risk item to track']);
+
+  const summary = buildCombinedStressTestSummary([
+    {
+      id: 'a1',
+      projectId: 'medtravel-main',
+      agentKey: 'investor',
+      agentTitle: 'Investor Perspective',
+      findings: 'Findings',
+      evidenceAndCitations: 'Citations',
+      assumptions: 'Assumptions',
+      risks: '- Customer acquisition cost may exceed fee\n- Slow hospital response SLA',
+      recommendation: 'Run pilot',
+      founderQuestions: '- What is real conversion from quote to booking?',
+      reviewStatus: 'Approved',
+      createdBy: 'u1',
+      createdByName: 'Founder',
+    },
+  ]);
+  assert.equal(summary.coveredAgents, 1);
+  assert.equal(summary.missingAgents.length, 4);
+  assert.equal(summary.statusCounts.Approved, 1);
+  assert.equal(summary.topRisks.length, 2);
+  assert.equal(summary.openQuestions.length, 1);
+});
+
+test('buildInvestorSafeMilestones and autoDraftQuarterlyInvestorReport never fabricate missing numbers', () => {
+  const ms = buildInvestorSafeMilestones({
+    researchEntries: [],
+    competitors: [],
+    assumptions: {},
+    weeklyMetrics: [],
+    investorReports: [],
+  });
+  assert.equal(ms.completedCount, 0);
+  assert.equal(ms.readinessLabel, 'Early Discovery');
+
+  const draft = autoDraftQuarterlyInvestorReport({
+    weeklyMetrics: [],
+    assumptions: {},
+    researchEntries: [],
+    competitors: [],
+    risks: [],
+    quarterLabel: 'Q4 2026',
+  });
+  assert.equal(draft.title, 'Q4 2026 Investor Validation Update');
+  assert.ok(draft.summary.includes('No weekly operating actuals'));
+  assert.ok(draft.marketOpportunity.includes('Do not insert unverified'));
+});
+
+test('computeMemberWorkloads, permission matrix, activity filters, CSV export, and dashboard goals', () => {
+  const workloads = computeMemberWorkloads({
+    teamMembers: [
+      { uid: 'u1', displayName: 'Founder 1', role: 'founder_1', status: 'active' },
+      { uid: 'u2', displayName: 'Researcher', role: 'researcher', status: 'active' },
+    ],
+    tasks: [
+      { id: 't1', projectId: 'medtravel-main', title: 'Call Apollo', assigneeUid: 'u2', priority: 'High', status: 'In Progress', createdBy: 'u1' },
+      { id: 't2', projectId: 'medtravel-main', title: 'Verify URL', assigneeUid: 'u2', priority: 'Low', status: 'Done', createdBy: 'u1' },
+    ],
+    stepWorkflows: {
+      'step-1': {
+        id: 'step-1',
+        projectId: 'medtravel-main',
+        stepId: 'step-1',
+        ownerUid: 'u2',
+        dueDate: '2020-01-01',
+        approvalStatus: 'in_progress',
+        updatedBy: 'u1',
+        updatedByName: 'Founder 1',
+      },
+    },
+    providers: [],
+    todayIso: '2026-12-25',
+  });
+  const emp = workloads.find((w) => w.uid === 'u2');
+  assert.equal(emp?.activeTasks, 1);
+  assert.equal(emp?.completedTasks, 1);
+  assert.equal(emp?.assignedSteps, 1);
+  assert.equal(emp?.overdueSteps, 1);
+
+  assert.ok(buildRolePermissionMatrix().length >= 6);
+
+  const logs = [
+    {
+      id: 'l1',
+      projectId: 'medtravel-main',
+      actorUid: 'u1',
+      actorName: 'Founder 1',
+      actorRole: 'founder_1',
+      action: 'Updated member role to researcher',
+      recordType: 'teamMembers',
+      recordName: 'Researcher',
+      newValue: 'researcher / active',
+      createdAt: { toMillis: () => Date.parse('2026-12-24T12:00:00Z'), toDate: () => new Date('2026-12-24T12:00:00Z') },
+    },
+    {
+      id: 'l2',
+      projectId: 'medtravel-main',
+      actorUid: 'u2',
+      actorName: 'Researcher',
+      actorRole: 'researcher',
+      action: '=MALICIOUS()',
+      recordType: 'researchEntries',
+      recordName: 'US Demand',
+      createdAt: { toMillis: () => Date.parse('2026-11-01T12:00:00Z'), toDate: () => new Date('2026-11-01T12:00:00Z') },
+    },
+  ] as unknown as Parameters<typeof filterActivityLogs>[0];
+
+  const recent = filterActivityLogs(logs, {
+    search: '',
+    actorUid: 'all',
+    recordType: 'all',
+    dateRange: '7d',
+    nowMs: Date.parse('2026-12-25T12:00:00Z'),
+  });
+  assert.equal(recent.length, 1);
+  assert.equal(recent[0].id, 'l1');
+  assert.equal(filterRoleChangeLogs(logs).length, 1);
+
+  const csv = activityLogsToCsv(logs);
+  assert.ok(csv.includes(`"'=MALICIOUS()"`));
+
+  const goals = computeDashboardGoals({
+    goals: DEFAULT_DASHBOARD_GOALS,
+    validatedResearchCount: 5,
+    partneredHospitalsCount: 1,
+    loggedWeeksCount: 2,
+    qualifiedLeadsCount: 25,
+    includeHospitals: false,
+  });
+  assert.equal(goals.length, 3);
+  assert.equal(goals.find((g) => g.id === 'validatedResearchTarget')?.met, true);
+});
+
+
+
+
+

@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import { ExternalLink, Plus, Trash2 } from 'lucide-react';
+import { Columns2, ExternalLink, Plus, Trash2, X } from 'lucide-react';
 import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -13,6 +14,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { formatErrorMessage } from '../lib/firebase';
 import { sanitizeExternalUrl } from '../lib/metrics';
+import { buildCompetitorTransparencyData } from '../lib/pilotTools';
 import {
   deleteProjectDoc,
   saveCompetitorProfile,
@@ -47,6 +49,24 @@ export function CompetitorIntelView() {
   const [form, setForm] = useState(BLANK_COMP);
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<CompetitorProfile | null>(null);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [showCompare, setShowCompare] = useState(false);
+
+  const toggleCompare = (id: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= 3) {
+        pushToast('Select up to 3 competitors to compare side by side.', 'info');
+        return prev;
+      }
+      return [...prev, id];
+    });
+  };
+
+  const comparedCompetitors = useMemo(
+    () => competitors.filter((c) => compareIds.includes(c.id)),
+    [competitors, compareIds]
+  );
 
   const completenessData = useMemo(() => {
     const fields: Array<keyof CompetitorProfile> = [
@@ -71,6 +91,11 @@ export function CompetitorIntelView() {
       return { name: c.companyName, researchedFields: filled, totalFields: fields.length };
     });
   }, [competitors]);
+
+  const transparencyData = useMemo(
+    () => buildCompetitorTransparencyData(competitors),
+    [competitors]
+  );
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -211,27 +236,107 @@ export function CompetitorIntelView() {
         />
       ) : (
         <>
-          <div className="bg-white border border-slate-200 rounded-lg p-5">
-            <h3 className="text-sm font-semibold text-slate-900">Research Completeness Map</h3>
-            <p className="text-xs text-slate-500 mt-0.5">Verified fields documented per competitor out of 12 profile attributes</p>
-            <div className="h-56 mt-4">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={completenessData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                  <YAxis domain={[0, 12]} tick={{ fontSize: 11 }} />
-                  <Tooltip />
-                  <Bar dataKey="researchedFields" name="Verified Fields" fill="#1d4ed8" radius={[3, 3, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white border border-slate-200 rounded-lg p-5">
+              <h3 className="text-sm font-semibold text-slate-900">Research Completeness Map</h3>
+              <p className="text-xs text-slate-500 mt-0.5">Verified fields documented per competitor out of 12 profile attributes</p>
+              <div className="h-56 mt-4">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={completenessData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                    <YAxis domain={[0, 12]} tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Bar dataKey="researchedFields" name="Verified Fields" fill="#1d4ed8" radius={[3, 3, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-lg p-5">
+              <h3 className="text-sm font-semibold text-slate-900">Pricing &amp; Disclosure Transparency</h3>
+              <p className="text-xs text-slate-500 mt-0.5">Disclosed commercial signals out of 6 (model, pricing, network, funding, revenue, citations)</p>
+              <div className="h-56 mt-4">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={transparencyData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                    <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                    <YAxis domain={[0, 6]} allowDecimals={false} tick={{ fontSize: 11 }} />
+                    <Tooltip
+                      formatter={(val: unknown) => [`${String(val)} / 6 disclosed`, 'Transparency']}
+                    />
+                    <Bar dataKey="disclosedScore" name="Disclosed Signals" radius={[3, 3, 0, 0]}>
+                      {transparencyData.map((entry, idx) => (
+                        <Cell
+                          key={`cell-${idx}`}
+                          fill={entry.disclosedScore >= 4 ? '#059669' : entry.disclosedScore >= 2 ? '#1d4ed8' : '#94a3b8'}
+                        />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           </div>
 
+          <div className="bg-white border border-slate-200 rounded-lg p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+                Public Pricing &amp; Transparency Snapshot
+              </h3>
+              <span className="text-[11px] text-slate-500">Zero fabricated figures — undisclosed values are flagged transparently</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {transparencyData.map((row) => {
+                const pricingClear = row.pricingDisclosed === 1;
+                return (
+                  <div key={row.fullName} className="border border-slate-200 rounded-md p-3 bg-slate-50/40 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-900 truncate">{row.fullName}</span>
+                      <span className="text-[11px] font-mono tabular-nums font-semibold text-slate-700 shrink-0">
+                        {row.disclosedScore}/6
+                      </span>
+                    </div>
+                    <div className={`text-[11px] leading-snug ${pricingClear ? 'text-slate-800' : 'text-slate-500 italic'}`}>
+                      Pricing: {row.pricingText}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
+                      <span className={`px-1.5 py-0.5 rounded border ${row.modelDisclosed ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-slate-100 text-slate-500 border-slate-200'}`}>
+                        Model {row.modelDisclosed ? '✓' : '—'}
+                      </span>
+                      <span className={`px-1.5 py-0.5 rounded border ${row.pricingDisclosed ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-slate-100 text-slate-500 border-slate-200'}`}>
+                        Price {row.pricingDisclosed ? '✓' : '—'}
+                      </span>
+                      <span className={`px-1.5 py-0.5 rounded border ${row.networkDisclosed ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-slate-100 text-slate-500 border-slate-200'}`}>
+                        Network {row.networkDisclosed ? '✓' : '—'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600">Select 2–3 competitors below to compare attributes side by side.</span>
+            {compareIds.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => setShowCompare(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-medium text-white bg-[#1d4ed8] rounded-md hover:bg-blue-800 cursor-pointer"
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                <span>Compare Selected ({compareIds.length})</span>
+              </button>
+            )}
+          </div>
+
           <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
-            <table className="w-full text-sm border-collapse min-w-[820px]">
+            <table className="w-full text-sm border-collapse min-w-[860px]">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs text-slate-600">
-                  <th className="py-3 px-4 text-left font-medium">Company</th>
+                  <th className="py-3 px-3 text-center font-medium w-10">Cmp</th>
+                  <th className="py-3 px-3 text-left font-medium">Company</th>
                   <th className="py-3 px-3 text-left font-medium">HQ &amp; Markets</th>
                   <th className="py-3 px-3 text-left font-medium">Business Model</th>
                   <th className="py-3 px-3 text-left font-medium">Public Funding</th>
@@ -245,7 +350,16 @@ export function CompetitorIntelView() {
                   const safe = sanitizeExternalUrl(c.website);
                   return (
                     <tr key={c.id} className="border-b border-slate-100 hover:bg-slate-50/70 align-top">
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-3 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${c.companyName} to compare`}
+                          checked={compareIds.includes(c.id)}
+                          onChange={() => toggleCompare(c.id)}
+                          className="accent-[#1d4ed8] cursor-pointer"
+                        />
+                      </td>
+                      <td className="py-3 px-3">
                         <div className="font-semibold text-slate-900">{c.companyName}</div>
                         {safe && (
                           <a href={safe} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-700 hover:underline inline-flex items-center gap-1 mt-0.5">
@@ -278,6 +392,69 @@ export function CompetitorIntelView() {
             </table>
           </div>
         </>
+      )}
+
+      {showCompare && comparedCompetitors.length >= 2 && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col shadow-xl">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">Side-by-Side Competitor Comparison</h2>
+                <p className="text-xs text-slate-500">Unverified disclosures remain labeled Not publicly disclosed.</p>
+              </div>
+              <button type="button" aria-label="Close comparison" onClick={() => setShowCompare(false)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 overflow-auto">
+              <table className="w-full text-xs border-collapse min-w-[540px]">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50">
+                    <th className="py-2.5 px-3 text-left font-medium text-slate-600 w-40">Attribute</th>
+                    {comparedCompetitors.map((c) => (
+                      <th key={c.id} className="py-2.5 px-3 text-left font-semibold text-slate-900">{c.companyName}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(
+                    [
+                      ['Headquarters', 'headquarters'],
+                      ['Target Markets', 'targetMarkets'],
+                      ['Services', 'services'],
+                      ['Business Model', 'businessModel'],
+                      ['Hospital Network', 'hospitalNetwork'],
+                      ['Estimated Pricing', 'estimatedPricing'],
+                      ['Public Funding', 'publicFunding'],
+                      ['Public Revenue', 'publicRevenue'],
+                      ['Marketing Channels', 'marketingChannels'],
+                      ['Strengths', 'strengths'],
+                      ['Weaknesses', 'weaknesses'],
+                      ['Citations', 'sourceCitations'],
+                    ] as const
+                  ).map(([label, key]) => (
+                    <tr key={key} className="border-b border-slate-100 align-top">
+                      <td className="py-2.5 px-3 font-medium text-slate-600 bg-slate-50/40">{label}</td>
+                      {comparedCompetitors.map((c) => (
+                        <td key={c.id} className="py-2.5 px-3 text-slate-800 whitespace-pre-wrap">
+                          {c[key] || 'Not publicly disclosed'}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="p-4 border-t border-slate-200 flex justify-end gap-2">
+              <button type="button" onClick={() => setCompareIds([])} className="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-900 cursor-pointer">
+                Clear Selection
+              </button>
+              <button type="button" onClick={() => setShowCompare(false)} className="px-4 py-1.5 text-xs font-medium text-white bg-[#0b1528] rounded-md cursor-pointer">
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <ConfirmDialog

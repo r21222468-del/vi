@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
+import { usePreferences } from '../contexts/PreferencesContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { ROLE_LABELS } from '../lib/constants';
 import { firebasePublicConfig, formatErrorMessage } from '../lib/firebase';
@@ -8,6 +9,7 @@ import { PageHeader } from '../components/ui';
 
 export function SettingsView() {
   const { user, profile, member, refreshProfile } = useAuth();
+  const { density, setDensity } = usePreferences();
   const { serverStatus, pushToast } = useWorkspace();
   const [displayName, setDisplayName] = useState(member?.displayName || '');
   const [responsibilities, setResponsibilities] = useState(member?.responsibilities || '');
@@ -63,6 +65,30 @@ export function SettingsView() {
               <div>authDomain: {firebasePublicConfig.authDomain}</div>
               <div>firestoreDatabaseId: {firebasePublicConfig.firestoreDatabaseId}</div>
               <div>storageBucket: {firebasePublicConfig.storageBucket}</div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-3">
+            <h2 className="text-base font-semibold text-slate-900">Display Density</h2>
+            <p className="text-xs text-slate-600">
+              Choose how tightly data tables and audit logs are spaced in this browser.
+            </p>
+            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-md" role="group" aria-label="Table density preference">
+              {(['comfortable', 'compact'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => {
+                    setDensity(mode);
+                    pushToast(`Switched tables to ${mode} view.`, 'info');
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded capitalize cursor-pointer transition-colors ${
+                    density === mode ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
             </div>
           </div>
 

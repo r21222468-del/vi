@@ -16,11 +16,19 @@ import type {
   ResearchSource,
   RiskEntry,
   ScenarioKey,
+  StepWorkflowDoc,
   TaskItem,
   TeamInvite,
   TeamMember,
+  ValueChainStateDoc,
   WeeklyMetric,
+  WorkspaceConfigDoc,
 } from '../types/models';
+import type {
+  HospitalScorecardRatings,
+  MarketMatrixEntryInput,
+} from '../lib/selectionTools';
+import type { HospitalSlaRecord } from '../lib/pilotTools';
 import { useAuth } from './AuthContext';
 
 export interface ToastMessage {
@@ -44,6 +52,13 @@ interface WorkspaceContextValue {
   agentAnalyses: AgentAnalysis[];
   investorReports: InvestorReport[];
   risks: RiskEntry[];
+  valueChainStates: Record<string, ValueChainStateDoc>;
+  stepWorkflows: Record<string, StepWorkflowDoc>;
+  hospitalScorecards: Record<string, HospitalScorecardRatings>;
+  marketMatrixEntries: MarketMatrixEntryInput[] | null;
+  hospitalSlas: Record<string, HospitalSlaRecord>;
+  pilotGateSignoffs: Record<string, boolean>;
+  complianceChecks: Record<string, boolean>;
   teamMembers: TeamMember[];
   invites: TeamInvite[];
   loading: boolean;
@@ -82,6 +97,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [agentAnalyses, setAgentAnalyses] = useState<AgentAnalysis[]>([]);
   const [investorReports, setInvestorReports] = useState<InvestorReport[]>([]);
   const [risks, setRisks] = useState<RiskEntry[]>([]);
+  const [valueChainStates, setValueChainStates] = useState<Record<string, ValueChainStateDoc>>({});
+  const [stepWorkflows, setStepWorkflows] = useState<Record<string, StepWorkflowDoc>>({});
+  const [hospitalScorecards, setHospitalScorecards] = useState<Record<string, HospitalScorecardRatings>>({});
+  const [marketMatrixEntries, setMarketMatrixEntries] = useState<MarketMatrixEntryInput[] | null>(null);
+  const [hospitalSlas, setHospitalSlas] = useState<Record<string, HospitalSlaRecord>>({});
+  const [pilotGateSignoffs, setPilotGateSignoffs] = useState<Record<string, boolean>>({});
+  const [complianceChecks, setComplianceChecks] = useState<Record<string, boolean>>({});
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [invites, setInvites] = useState<TeamInvite[]>([]);
   const [loading, setLoading] = useState(false);
@@ -244,6 +266,69 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setActivityLogs(sorted);
       });
       subCol<InvestorReport>('investorReports', setInvestorReports);
+
+      // Internal-only Value Chain baseline, Step ownership/approval, and Selection configs
+      subCol<ValueChainStateDoc>('valueChainState', (items) => {
+        const map: Record<string, ValueChainStateDoc> = {};
+        items.forEach((item) => {
+          map[item.id] = item;
+        });
+        setValueChainStates(map);
+      });
+      subCol<StepWorkflowDoc>('stepWorkflow', (items) => {
+        const map: Record<string, StepWorkflowDoc> = {};
+        items.forEach((item) => {
+          map[item.id] = item;
+        });
+        setStepWorkflows(map);
+      });
+      subCol<WorkspaceConfigDoc>('workspaceConfigs', (items) => {
+        const scoreDoc = items.find((i) => i.id === 'hospital_scorecards');
+        if (scoreDoc) {
+          try {
+            const parsed = JSON.parse(scoreDoc.payloadJson) as Record<string, HospitalScorecardRatings>;
+            setHospitalScorecards(parsed && typeof parsed === 'object' ? parsed : {});
+          } catch {
+            setHospitalScorecards({});
+          }
+        }
+        const marketDoc = items.find((i) => i.id === 'market_matrix');
+        if (marketDoc) {
+          try {
+            const parsed = JSON.parse(marketDoc.payloadJson) as MarketMatrixEntryInput[];
+            setMarketMatrixEntries(Array.isArray(parsed) ? parsed : null);
+          } catch {
+            setMarketMatrixEntries(null);
+          }
+        }
+        const slaDoc = items.find((i) => i.id === 'hospital_slas');
+        if (slaDoc) {
+          try {
+            const parsed = JSON.parse(slaDoc.payloadJson) as Record<string, HospitalSlaRecord>;
+            setHospitalSlas(parsed && typeof parsed === 'object' ? parsed : {});
+          } catch {
+            setHospitalSlas({});
+          }
+        }
+        const gateDoc = items.find((i) => i.id === 'pilot_gates');
+        if (gateDoc) {
+          try {
+            const parsed = JSON.parse(gateDoc.payloadJson) as Record<string, boolean>;
+            setPilotGateSignoffs(parsed && typeof parsed === 'object' ? parsed : {});
+          } catch {
+            setPilotGateSignoffs({});
+          }
+        }
+        const compDoc = items.find((i) => i.id === 'compliance_checks');
+        if (compDoc) {
+          try {
+            const parsed = JSON.parse(compDoc.payloadJson) as Record<string, boolean>;
+            setComplianceChecks(parsed && typeof parsed === 'object' ? parsed : {});
+          } catch {
+            setComplianceChecks({});
+          }
+        }
+      });
     }
 
     // Notifications (recipient-scoped)
@@ -286,6 +371,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         agentAnalyses,
         investorReports,
         risks,
+        valueChainStates,
+        stepWorkflows,
+        hospitalScorecards,
+        marketMatrixEntries,
+        hospitalSlas,
+        pilotGateSignoffs,
+        complianceChecks,
         teamMembers,
         invites,
         loading,

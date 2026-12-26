@@ -400,3 +400,100 @@ export interface RiskEntry {
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
+
+export interface ValueChainStateDoc {
+  id: string; // corridorId
+  projectId: string;
+  corridorId: string;
+  overrides: Record<string, number>;
+  locked: boolean;
+  lockedBy?: string;
+  lockedByName?: string;
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt?: Timestamp;
+}
+
+export type StepApprovalStatus =
+  | 'unassigned'
+  | 'in_progress'
+  | 'submitted'
+  | 'approved'
+  | 'revisions_requested';
+
+export interface StepWorkflowDoc {
+  id: string; // step-1 .. step-5
+  projectId: string;
+  stepId: string;
+  ownerUid?: string;
+  ownerName?: string;
+  dueDate?: string; // YYYY-MM-DD
+  approvalStatus: StepApprovalStatus;
+  submissionNote?: string;
+  founderFeedback?: string;
+  submittedBy?: string;
+  submittedByName?: string;
+  approvedBy?: string;
+  approvedByName?: string;
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt?: Timestamp;
+}
+
+export interface HospitalScorecardConfigDoc {
+  id: 'hospital_scorecards';
+  projectId: string;
+  configType: 'hospital_scorecards';
+  payloadJson: string; // JSON-serialized Record<providerId, HospitalScorecardRatings>
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt?: Timestamp;
+}
+
+export interface MarketMatrixConfigDoc {
+  id: 'market_matrix';
+  projectId: string;
+  configType: 'market_matrix';
+  payloadJson: string; // JSON-serialized MarketMatrixEntryInput[]
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt?: Timestamp;
+}
+
+export interface HospitalSlasConfigDoc {
+  id: 'hospital_slas';
+  projectId: string;
+  configType: 'hospital_slas';
+  payloadJson: string; // JSON-serialized Record<providerId, HospitalSlaRecord>
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt?: Timestamp;
+}
+
+export interface PilotGatesConfigDoc {
+  id: 'pilot_gates';
+  projectId: string;
+  configType: 'pilot_gates';
+  payloadJson: string; // JSON-serialized Record<gateId, boolean>
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt?: Timestamp;
+}
+
+export interface ComplianceChecksConfigDoc {
+  id: 'compliance_checks';
+  projectId: string;
+  configType: 'compliance_checks';
+  payloadJson: string; // JSON-serialized Record<checkId, boolean>
+  updatedBy: string;
+  updatedByName: string;
+  updatedAt?: Timestamp;
+}
+
+export type WorkspaceConfigDoc =
+  | HospitalScorecardConfigDoc
+  | MarketMatrixConfigDoc
+  | HospitalSlasConfigDoc
+  | PilotGatesConfigDoc
+  | ComplianceChecksConfigDoc;
+

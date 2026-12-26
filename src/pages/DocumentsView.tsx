@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Trash2, UploadCloud, Archive } from 'lucide-react';
+import { Archive, Check, Copy, Download, FileSignature, Trash2, UploadCloud, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { DOCUMENT_CATEGORIES } from '../lib/constants';
+import { exportLegalPackHtml } from '../lib/exports';
 import { formatErrorMessage } from '../lib/firebase';
 import { sanitizeExternalUrl } from '../lib/metrics';
+import { buildPilotLegalTemplates, type LegalTemplateDoc } from '../lib/pilotAnalytics';
 import {
   deleteDocumentAndFile,
   updateDocumentMeta,
@@ -28,6 +30,10 @@ export function DocumentsView() {
   const [dragOver, setDragOver] = useState(false);
   const [selected, setSelected] = useState<DocumentRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DocumentRecord | null>(null);
+  const [activeTemplate, setActiveTemplate] = useState<LegalTemplateDoc | null>(null);
+  const [copiedTpl, setCopiedTpl] = useState(false);
+
+  const legalTemplates = useMemo(() => buildPilotLegalTemplates(), []);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -71,8 +77,40 @@ export function DocumentsView() {
     <div className="space-y-6">
       <PageHeader
         title="Document Library"
-        description="Centralized Firebase Storage repository for reports, financial models, proposals, legal citations, and pitch decks."
+        description="Centralized Firebase Storage repository for reports, financial models, proposals, legal citations, and pilot legal templates."
       />
+
+      {/* Printable Legal & Pilot Document Pack Templates */}
+      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">Printable Pilot Legal &amp; Consent Pack (Drafts for Counsel)</h2>
+            <p className="text-xs text-slate-500">Starter outlines to localize with qualified healthcare lawyers before your first pilot referral.</p>
+          </div>
+          <span className="text-[11px] font-mono text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+            Not legal advice
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {legalTemplates.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => {
+                setActiveTemplate(tpl);
+                setCopiedTpl(false);
+              }}
+              className="text-left p-3.5 rounded-lg border border-slate-200 bg-slate-50/50 hover:border-[#1d4ed8] hover:bg-blue-50/30 transition-colors cursor-pointer space-y-1"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                <FileSignature className="w-4 h-4 text-[#1d4ed8] shrink-0" />
+                <span>{tpl.title}</span>
+              </div>
+              <p className="text-[11px] text-slate-600 leading-snug">{tpl.subtitle}</p>
+            </button>
+          ))}
+        </div>
+      </section>
 
       {canEditResearch && (
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
@@ -262,6 +300,53 @@ export function DocumentsView() {
                 Select a document to inspect metadata, update review status, or post comments.
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {activeTemplate && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="bg-white rounded-xl border border-slate-200 max-w-2xl w-full max-h-[90vh] flex flex-col shadow-xl">
+            <div className="p-5 border-b border-slate-200 flex items-start justify-between gap-4">
+              <div>
+                <div className="text-[11px] font-mono uppercase tracking-wider text-amber-800">Draft Template · Counsel Review Required</div>
+                <h2 className="text-base font-semibold text-slate-900 mt-0.5">{activeTemplate.title}</h2>
+                <p className="text-xs text-slate-500">{activeTemplate.subtitle}</p>
+              </div>
+              <button type="button" aria-label="Close template preview" onClick={() => setActiveTemplate(null)} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto">
+              <pre className="text-xs text-slate-800 whitespace-pre-wrap font-serif leading-relaxed bg-slate-50 border border-slate-200 rounded-lg p-4">
+                {activeTemplate.body}
+              </pre>
+            </div>
+            <div className="p-4 border-t border-slate-200 flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(activeTemplate.body);
+                    setCopiedTpl(true);
+                    pushToast('Template copied.', 'success');
+                  } catch {
+                    pushToast('Select and copy manually.', 'info');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+              >
+                {copiedTpl ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedTpl ? 'Copied' : 'Copy Text'}
+              </button>
+              <button
+                type="button"
+                onClick={() => exportLegalPackHtml(activeTemplate.title, activeTemplate.body, `medtravel-${activeTemplate.id}.html`)}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium text-white bg-[#1d4ed8] rounded-md hover:bg-blue-800 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" /> Download Printable HTML
+              </button>
+            </div>
           </div>
         </div>
       )}

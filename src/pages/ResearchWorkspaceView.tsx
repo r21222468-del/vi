@@ -10,6 +10,7 @@ import {
 } from '../lib/constants';
 import { formatErrorMessage, getAuthBearerToken } from '../lib/firebase';
 import { sanitizeExternalUrl } from '../lib/metrics';
+import { BUDGET_THRESHOLD_PRESETS } from '../lib/selectionTools';
 import {
   deleteProjectDoc,
   reviewResearchSource,
@@ -47,6 +48,8 @@ export function ResearchWorkspaceView() {
   const [editing, setEditing] = useState<ResearchEntry | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ResearchEntry | null>(null);
+  const [showBudgetGuide, setShowBudgetGuide] = useState(false);
+  const [budgetCorridor, setBudgetCorridor] = useState('United States');
 
   // Entry form state
   const [title, setTitle] = useState('');
@@ -354,6 +357,77 @@ export function ResearchWorkspaceView() {
           </>
         }
       />
+
+      {/* Compact Corridor Patient Budget Threshold Checklist */}
+      {!isInvestor && (
+        <section className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
+                Patient Financial-Capability Qualification Checklist
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Minimum planning trip budgets per corridor so employees qualify realistic leads early (hypotheses — confirm with real hospital quotes).
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBudgetGuide((v) => !v)}
+              className="px-3 py-1.5 text-xs font-medium text-[#1d4ed8] bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
+            >
+              {showBudgetGuide ? 'Hide Checklist' : 'Show Corridor Thresholds'}
+            </button>
+          </div>
+          {showBudgetGuide && (
+            <div className="mt-4 space-y-3 pt-3 border-t border-slate-100">
+              <div className="flex flex-wrap gap-1.5">
+                {BUDGET_THRESHOLD_PRESETS.map((p) => (
+                  <button
+                    key={p.corridor}
+                    type="button"
+                    onClick={() => setBudgetCorridor(p.corridor)}
+                    className={`px-2.5 py-1 rounded text-xs font-medium border cursor-pointer ${
+                      budgetCorridor === p.corridor
+                        ? 'bg-[#0b1528] text-white border-[#0b1528]'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {p.corridor}
+                  </button>
+                ))}
+              </div>
+              {(() => {
+                const preset =
+                  BUDGET_THRESHOLD_PRESETS.find((p) => p.corridor === budgetCorridor) ||
+                  BUDGET_THRESHOLD_PRESETS[0];
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                    <div className="bg-slate-50 border border-slate-200 rounded-lg p-3">
+                      <div className="text-slate-500">Min. Out-of-Pocket Trip</div>
+                      <div className="font-mono text-base font-semibold text-slate-900 tabular-nums mt-0.5">
+                        ${preset.minOutOfPocketUsd.toLocaleString()}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-1">
+                        Est. flights &amp; stay: ${preset.typicalFlightAndStayUsd.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="md:col-span-2 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                      <div className="font-semibold text-slate-800 mb-1.5">
+                        Verify Before Marking Lead &ldquo;Qualified&rdquo;
+                      </div>
+                      <ul className="space-y-1 list-disc pl-4 text-slate-700">
+                        {preset.checklist.map((item) => (
+                          <li key={item}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+        </section>
+      )}
 
       {tab === 'entries' ? (
         <>

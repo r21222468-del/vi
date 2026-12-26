@@ -865,6 +865,123 @@ service cloud.firestore {
           ]);
         allow delete: if isValidId(projectId) && isValidId(riskId) && isFounder();
       }
+
+      // Internal Shared Value Chain Probability Baseline & Founder Lock
+      match /valueChainState/{corridorId} {
+        function isValidValueChainState(data) {
+          return data.keys().hasAll(['projectId', 'corridorId', 'overrides', 'locked', 'updatedBy', 'updatedByName', 'updatedAt'])
+            && data.keys().hasOnly(['projectId', 'corridorId', 'overrides', 'locked', 'lockedBy', 'lockedByName', 'updatedBy', 'updatedByName', 'updatedAt'])
+            && data.projectId == projectId
+            && data.corridorId == corridorId
+            && data.corridorId in ['us_india', 'uk_india', 'eu_india', 'me_india', 'ca_india']
+            && data.overrides is map && data.overrides.size() <= 80
+            && data.locked is bool
+            && isValidOptionalString(data, 'lockedBy', 128)
+            && isValidOptionalString(data, 'lockedByName', 120)
+            && data.updatedBy == request.auth.uid
+            && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+            && data.updatedAt == request.time;
+        }
+
+        allow get: if isValidId(projectId) && isValidId(corridorId) && isActiveMember() && myRole() != 'investor';
+        allow list: if isActiveMember() && myRole() != 'investor' && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(corridorId)
+          && canEditResearch()
+          && isValidValueChainState(incoming())
+          && (isFounder() || incoming().locked == false)
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(corridorId)
+          && isValidValueChainState(incoming())
+          && incoming().projectId == existing().projectId
+          && incoming().corridorId == existing().corridorId
+          && (
+            isFounder()
+            || (canEditResearch() && existing().locked == false && incoming().locked == false)
+          );
+        allow delete: if isValidId(projectId) && isValidId(corridorId) && isFounder();
+      }
+
+      // Internal Step Ownership & Founder Approval Workflow
+      match /stepWorkflow/{stepId} {
+        function isValidStepWorkflow(data) {
+          return data.keys().hasAll(['projectId', 'stepId', 'approvalStatus', 'updatedBy', 'updatedByName', 'updatedAt'])
+            && data.keys().hasOnly([
+              'projectId', 'stepId', 'ownerUid', 'ownerName', 'dueDate', 'approvalStatus',
+              'submissionNote', 'founderFeedback', 'submittedBy', 'submittedByName',
+              'approvedBy', 'approvedByName', 'updatedBy', 'updatedByName', 'updatedAt'
+            ])
+            && data.projectId == projectId
+            && data.stepId == stepId
+            && data.stepId in ['step-1', 'step-2', 'step-3', 'step-4', 'step-5']
+            && isValidOptionalString(data, 'ownerUid', 128)
+            && isValidOptionalString(data, 'ownerName', 120)
+            && isValidOptionalString(data, 'dueDate', 20)
+            && data.approvalStatus in ['unassigned', 'in_progress', 'submitted', 'approved', 'revisions_requested']
+            && isValidOptionalString(data, 'submissionNote', 1000)
+            && isValidOptionalString(data, 'founderFeedback', 1000)
+            && isValidOptionalString(data, 'submittedBy', 128)
+            && isValidOptionalString(data, 'submittedByName', 120)
+            && isValidOptionalString(data, 'approvedBy', 128)
+            && isValidOptionalString(data, 'approvedByName', 120)
+            && data.updatedBy == request.auth.uid
+            && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+            && data.updatedAt == request.time;
+        }
+
+        allow get: if isValidId(projectId) && isValidId(stepId) && isActiveMember() && myRole() != 'investor';
+        allow list: if isActiveMember() && myRole() != 'investor' && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(stepId)
+          && isValidStepWorkflow(incoming())
+          && projectExists(projectId)
+          && (
+            isFounder()
+            || (canEditResearch() && incoming().approvalStatus in ['in_progress', 'submitted'])
+          );
+        allow update: if isValidId(projectId) && isValidId(stepId)
+          && isValidStepWorkflow(incoming())
+          && incoming().projectId == existing().projectId
+          && incoming().stepId == existing().stepId
+          && (
+            isFounder()
+            || (
+              canEditResearch()
+              && incoming().approvalStatus in ['in_progress', 'submitted']
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'approvalStatus', 'submissionNote', 'submittedBy', 'submittedByName',
+                'updatedBy', 'updatedByName', 'updatedAt'
+              ])
+            )
+          );
+        allow delete: if isValidId(projectId) && isValidId(stepId) && isFounder();
+      }
+
+      // Internal Shared Selection Configs (Hospital Scorecards & Market Priority Matrix)
+      match /workspaceConfigs/{configId} {
+        function isValidWorkspaceConfig(data) {
+          return data.keys().hasAll(['projectId', 'configType', 'payloadJson', 'updatedBy', 'updatedByName', 'updatedAt'])
+            && data.keys().hasOnly(['projectId', 'configType', 'payloadJson', 'updatedBy', 'updatedByName', 'updatedAt'])
+            && data.projectId == projectId
+            && data.configType == configId
+            && data.configType in ['hospital_scorecards', 'market_matrix', 'hospital_slas', 'pilot_gates', 'compliance_checks']
+            && data.payloadJson is string && data.payloadJson.size() <= 60000
+            && data.updatedBy == request.auth.uid
+            && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 120
+            && data.updatedAt == request.time;
+        }
+
+        allow get: if isValidId(projectId) && isValidId(configId) && isActiveMember() && myRole() != 'investor';
+        allow list: if isActiveMember() && myRole() != 'investor' && existing().projectId == projectId;
+        allow create: if isValidId(projectId) && isValidId(configId)
+          && canEditResearch()
+          && isValidWorkspaceConfig(incoming())
+          && projectExists(projectId);
+        allow update: if isValidId(projectId) && isValidId(configId)
+          && canEditResearch()
+          && isValidWorkspaceConfig(incoming())
+          && incoming().projectId == existing().projectId
+          && incoming().configType == existing().configType;
+        allow delete: if isValidId(projectId) && isValidId(configId) && isFounder();
+      }
     }
   }
 }

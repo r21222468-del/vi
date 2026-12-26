@@ -24,11 +24,13 @@ import { calculateFinancialModel } from '../lib/financialModel';
 import { aggregateWeeklyMetrics } from '../lib/metrics';
 import { evaluateEmployeeWorkflow } from '../lib/workflow';
 import { evaluateValueChain } from '../lib/valueChain';
+import { buildFounderReviewQueue } from '../lib/pilotTools';
 import { saveResearchEntry, saveTaskItem } from '../services/firestoreService';
 import { auth } from '../lib/firebase';
 import { PageHeader } from '../components/ui';
 import { SmartSearchPanel } from '../components/SmartSearchPanel';
 import { QualityCheckModal } from '../components/QualityCheckModal';
+import { LeadScreenerModal } from '../components/LeadScreenerModal';
 import type { DecisionEvaluationResult, NavPageId, ResearchEntry, TaskItem } from '../types/models';
 
 const fmtUsd = (n: number | null) =>
@@ -49,6 +51,11 @@ export function VisualHubView({
     assumptions,
     weeklyMetrics,
     tasks,
+    researchSources,
+    risks,
+    stepWorkflows,
+    valueChainStates,
+    hospitalSlas,
     canEditResearch,
     serverStatus,
     pushToast,
@@ -60,6 +67,19 @@ export function VisualHubView({
   const [checkResult, setCheckResult] = useState<DecisionEvaluationResult | null>(null);
   const [newTaskTitle, setNewTaskTitle] = useState('');
   const [addingTask, setAddingTask] = useState(false);
+  const [screenerOpen, setScreenerOpen] = useState(false);
+
+  const reviewQueue = useMemo(
+    () =>
+      buildFounderReviewQueue({
+        stepWorkflows,
+        researchSources,
+        risks,
+        providers,
+        hospitalSlas,
+      }),
+    [stepWorkflows, researchSources, risks, providers, hospitalSlas]
+  );
 
   const workflow = useMemo(
     () =>
@@ -83,9 +103,10 @@ export function VisualHubView({
     () =>
       evaluateValueChain({
         corridorId: 'us_india',
+        probabilityOverrides: valueChainStates.us_india?.overrides,
         monthlyBaseRevenueUsd: baseProjection?.grossRevenue ?? null,
       }),
-    [baseProjection?.grossRevenue]
+    [baseProjection?.grossRevenue, valueChainStates.us_india?.overrides]
   );
 
   const chartData = useMemo(() => {
@@ -245,6 +266,14 @@ export function VisualHubView({
             </button>
             <button
               type="button"
+              onClick={() => setScreenerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md hover:bg-emerald-100 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Lead Screener</span>
+            </button>
+            <button
+              type="button"
               onClick={() => onNavigate(workflow.recommendedNextStep?.pageId || 'research')}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1d4ed8] rounded-md hover:bg-blue-800 cursor-pointer"
             >
@@ -300,13 +329,16 @@ export function VisualHubView({
             const done = step.status === 'complete';
             const inProg = step.status === 'in_progress';
             const isNext = workflow.recommendedNextStep?.stepNumber === step.stepNumber;
+            const wf = stepWorkflows[`step-${step.stepNumber}`];
+            const approved = wf?.approvalStatus === 'approved';
+            const submitted = wf?.approvalStatus === 'submitted';
             return (
               <button
                 key={step.pageId}
                 type="button"
                 onClick={() => onNavigate(step.pageId)}
                 className={`text-left p-3.5 rounded-lg border transition-colors cursor-pointer flex flex-col justify-between gap-3 ${
-                  done
+                  approved || done
                     ? 'bg-emerald-500/15 border-emerald-400/40 hover:bg-emerald-500/20'
                     : isNext
                       ? 'bg-[#1d4ed8]/30 border-blue-400 hover:bg-[#1d4ed8]/40'
@@ -316,14 +348,19 @@ export function VisualHubView({
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-[11px] text-slate-300">STEP {step.stepNumber}</span>
-                    {done ? (
+                    {approved || done ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     ) : (
-                      <Circle className={`w-4 h-4 shrink-0 ${inProg ? 'text-amber-300' : 'text-slate-400'}`} />
+                      <Circle className={`w-4 h-4 shrink-0 ${submitted || inProg ? 'text-amber-300' : 'text-slate-400'}`} />
                     )}
                   </div>
                   <div className="mt-1.5 text-sm font-semibold text-white">{step.shortTitle}</div>
                   <p className="mt-1 text-[11px] text-slate-300 line-clamp-2">{step.purpose}</p>
+                  <div className="mt-2 text-[10px] text-slate-300 flex flex-wrap items-center gap-1.5">
+                    <span className="truncate max-w-[130px]">{wf?.ownerName ? `Owner: ${wf.ownerName}` : 'Unassigned'}</span>
+                    {approved && <span className="text-emerald-300 font-semibold">· Approved</span>}
+                    {submitted && <span className="text-amber-300 font-semibold">· In Review</span>}
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between text-[11px] pt-2 border-t border-white/10">
@@ -440,6 +477,54 @@ export function VisualHubView({
             </button>
           </div>
         </div>
+      </section>
+
+      {/* Single Founder Daily Review Queue */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">Founder Daily Review Queue</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Aggregates pending step approvals, overdue deadlines, extracted sources, unverified high-impact risks, and hospital SLA breaches.
+            </p>
+          </div>
+          <span
+            className={`px-2.5 py-1 rounded-md text-xs font-mono font-semibold border ${
+              reviewQueue.length > 0
+                ? 'bg-amber-50 text-amber-900 border-amber-200'
+                : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+            }`}
+          >
+            {reviewQueue.length} item{reviewQueue.length === 1 ? '' : 's'} open
+          </span>
+        </div>
+
+        {reviewQueue.length === 0 ? (
+          <p className="text-xs text-emerald-800 bg-emerald-50/60 border border-emerald-200 rounded-lg p-3">
+            Nothing blocked today — no pending step approvals, overdue dates, or breached hospital SLAs.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {reviewQueue.slice(0, 6).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onNavigate(item.pageId)}
+                className={`text-left p-3 rounded-lg border transition-colors cursor-pointer ${
+                  item.severity === 'high'
+                    ? 'bg-red-50/40 border-red-200 hover:bg-red-50'
+                    : 'bg-amber-50/40 border-amber-200 hover:bg-amber-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-900 truncate">{item.title}</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                </div>
+                <p className="text-[11px] text-slate-600 mt-1 line-clamp-2">{item.detail}</p>
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Main Search Bar (gemini-embedding-2) */}
@@ -624,6 +709,8 @@ export function VisualHubView({
         onClose={() => setCheckingEntry(null)}
         onApplyRecommendation={canEditResearch ? applyCheckRecommendation : undefined}
       />
+
+      <LeadScreenerModal open={screenerOpen} onClose={() => setScreenerOpen(false)} />
     </div>
   );
 }

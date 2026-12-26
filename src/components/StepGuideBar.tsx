@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,15 +7,34 @@ import {
   Circle,
   Clock,
   Compass,
+  Loader2,
+  Send,
   ShieldCheck,
+  UserCheck,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
+import { formatErrorMessage } from '../lib/firebase';
 import {
   computeVerificationMilestones,
   evaluateEmployeeWorkflow,
   getStepForPage,
 } from '../lib/workflow';
-import type { NavPageId } from '../types/models';
+import {
+  assignStepOwner,
+  reviewStepApproval,
+  setStepDueDate,
+  submitStepForApproval,
+} from '../services/firestoreService';
+import type { NavPageId, StepApprovalStatus } from '../types/models';
+
+const APPROVAL_META: Record<StepApprovalStatus, { label: string; cls: string }> = {
+  unassigned: { label: 'Unassigned', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
+  in_progress: { label: 'In Progress', cls: 'bg-blue-50 text-blue-800 border-blue-200' },
+  submitted: { label: 'Awaiting Founder Review', cls: 'bg-amber-50 text-amber-900 border-amber-300' },
+  approved: { label: 'Founder Approved', cls: 'bg-emerald-50 text-emerald-800 border-emerald-300' },
+  revisions_requested: { label: 'Revisions Requested', cls: 'bg-red-50 text-red-800 border-red-200' },
+};
 
 export function StepGuideBar({
   pageId,
@@ -24,7 +43,25 @@ export function StepGuideBar({
   pageId: NavPageId;
   onNavigate: (page: NavPageId) => void;
 }) {
-  const { researchEntries, competitors, providers, assumptions, weeklyMetrics, isInvestor } = useWorkspace();
+  const { member } = useAuth();
+  const {
+    researchEntries,
+    competitors,
+    providers,
+    assumptions,
+    weeklyMetrics,
+    stepWorkflows,
+    teamMembers,
+    isInvestor,
+    isFounder,
+    canEditResearch,
+    pushToast,
+  } = useWorkspace();
+
+  const [submittingNote, setSubmittingNote] = useState('');
+  const [showSubmitBox, setShowSubmitBox] = useState(false);
+  const [founderNote, setFounderNote] = useState('');
+  const [savingFlow, setSavingFlow] = useState(false);
 
   if (isInvestor) return null;
 
@@ -46,6 +83,98 @@ export function StepGuideBar({
   if (!step) return null;
 
   const isComplete = step.status === 'complete';
+  const stepKey = `step-${step.stepNumber}`;
+  const wf = stepWorkflows[stepKey];
+  const approvalStatus: StepApprovalStatus = wf?.approvalStatus || (wf?.ownerUid ? 'in_progress' : 'unassigned');
+  const approvalMeta = APPROVAL_META[approvalStatus];
+  const activeAssignableMembers = teamMembers.filter((m) => m.status === 'active' && m.role !== 'investor');
+
+  const handleAssignOwner = async (ownerUid: string) => {
+    if (!member || !isFounder) return;
+    const found = activeAssignableMembers.find((m) => m.uid === ownerUid);
+    setSavingFlow(true);
+    try {
+      await assignStepOwner({
+        actor: member,
+        stepId: stepKey,
+        ownerUid,
+        ownerName: found?.displayName || '',
+        existingStatus: wf?.approvalStatus,
+      });
+      pushToast(found ? `Assigned Step ${step.stepNumber} to ${found.displayName}.` : `Cleared owner for Step ${step.stepNumber}.`, 'success');
+    } catch (err) {
+      pushToast(formatErrorMessage(err), 'error');
+    } finally {
+      setSavingFlow(false);
+    }
+  };
+
+  const handleSubmitApproval = async () => {
+    if (!member || !canEditResearch) return;
+    setSavingFlow(true);
+    try {
+      const founderUids = teamMembers
+        .filter((m) => m.status === 'active' && (m.role === 'founder_1' || m.role === 'founder_2'))
+        .map((m) => m.uid);
+      await submitStepForApproval({
+        actor: member,
+        stepId: stepKey,
+        submissionNote: submittingNote,
+        hasExistingDoc: Boolean(wf),
+        founderUids,
+      });
+      setSubmittingNote('');
+      setShowSubmitBox(false);
+      pushToast(`Step ${step.stepNumber} submitted for founder approval (founders notified).`, 'success');
+    } catch (err) {
+      pushToast(formatErrorMessage(err), 'error');
+    } finally {
+      setSavingFlow(false);
+    }
+  };
+
+  const handleDueDateChange = async (dueDate: string) => {
+    if (!member || !isFounder) return;
+    setSavingFlow(true);
+    try {
+      await setStepDueDate({
+        actor: member,
+        stepId: stepKey,
+        dueDate,
+        existingStatus: wf?.approvalStatus,
+      });
+      pushToast(dueDate ? `Due date set to ${dueDate}.` : 'Due date cleared.', 'success');
+    } catch (err) {
+      pushToast(formatErrorMessage(err), 'error');
+    } finally {
+      setSavingFlow(false);
+    }
+  };
+
+  const handleFounderDecision = async (decision: 'approved' | 'revisions_requested') => {
+    if (!member || !isFounder) return;
+    setSavingFlow(true);
+    try {
+      await reviewStepApproval({
+        actor: member,
+        stepId: stepKey,
+        decision,
+        founderFeedback: founderNote,
+        notifyUid: wf?.submittedBy || wf?.ownerUid,
+      });
+      setFounderNote('');
+      pushToast(
+        decision === 'approved'
+          ? `Approved Step ${step.stepNumber}.`
+          : `Requested revisions on Step ${step.stepNumber}.`,
+        'success'
+      );
+    } catch (err) {
+      pushToast(formatErrorMessage(err), 'error');
+    } finally {
+      setSavingFlow(false);
+    }
+  };
 
   return (
     <section
@@ -58,6 +187,7 @@ export function StepGuideBar({
           {summary.steps.map((s) => {
             const active = s.pageId === pageId;
             const done = s.status === 'complete';
+            const stepApproved = stepWorkflows[`step-${s.stepNumber}`]?.approvalStatus === 'approved';
             return (
               <button
                 key={s.pageId}
@@ -66,12 +196,12 @@ export function StepGuideBar({
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                   active
                     ? 'bg-[#0b1528] text-white'
-                    : done
+                    : stepApproved || done
                       ? 'bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100'
                       : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                {done ? (
+                {stepApproved || done ? (
                   <BadgeCheck className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-emerald-300' : 'text-emerald-600'}`} />
                 ) : (
                   <span className="font-mono text-[11px]">{s.stepNumber}.</span>
@@ -111,7 +241,7 @@ export function StepGuideBar({
           ) : (
             <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
           )}
-          <span>{isComplete ? 'Step Verified' : `${step.completedChecks} of ${step.totalChecks} checks done`}</span>
+          <span>{isComplete ? 'Checks Verified' : `${step.completedChecks} of ${step.totalChecks} checks done`}</span>
         </span>
       </div>
 
@@ -169,6 +299,137 @@ export function StepGuideBar({
             </div>
           ))}
         </div>
+      </div>
+
+      {/* Step Ownership & Founder Approval Bar */}
+      <div className="mt-4 pt-3.5 border-t border-slate-100 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <UserCheck className="w-4 h-4 text-slate-500 shrink-0" />
+            <span className="font-medium text-slate-700">Step Owner:</span>
+            {isFounder ? (
+              <select
+                aria-label={`Assign owner for step ${step.stepNumber}`}
+                disabled={savingFlow}
+                value={wf?.ownerUid || ''}
+                onChange={(e) => void handleAssignOwner(e.target.value)}
+                className="px-2.5 py-1 text-xs bg-white border border-slate-300 rounded-md"
+              >
+                <option value="">Unassigned</option>
+                {activeAssignableMembers.map((m) => (
+                  <option key={m.uid} value={m.uid}>
+                    {m.displayName} ({m.role.replace('_', ' ')})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="font-semibold text-slate-900">{wf?.ownerName || 'Unassigned'}</span>
+            )}
+
+            <span className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold ${approvalMeta.cls}`}>
+              {approvalMeta.label}
+            </span>
+
+            <span className="text-slate-500 ml-1">Due:</span>
+            {isFounder ? (
+              <input
+                type="date"
+                aria-label={`Due date for step ${step.stepNumber}`}
+                disabled={savingFlow}
+                value={wf?.dueDate || ''}
+                onChange={(e) => void handleDueDateChange(e.target.value)}
+                className="px-2 py-0.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+              />
+            ) : (
+              <span className="font-mono text-slate-800">{wf?.dueDate || 'None'}</span>
+            )}
+            {wf?.dueDate && wf.dueDate < new Date().toISOString().slice(0, 10) && approvalStatus !== 'approved' && (
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-red-50 text-red-800 border border-red-200">
+                Overdue
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {canEditResearch && approvalStatus !== 'approved' && (
+              <button
+                type="button"
+                disabled={savingFlow}
+                onClick={() => setShowSubmitBox((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1d4ed8] bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{approvalStatus === 'submitted' ? 'Update Submission' : 'Submit for Founder Approval'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {(wf?.submissionNote || wf?.founderFeedback) && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+            {wf?.submissionNote && (
+              <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-700">
+                <span className="font-semibold text-slate-900">Submitted by {wf.submittedByName || 'Team'}: </span>
+                {wf.submissionNote}
+              </div>
+            )}
+            {wf?.founderFeedback && (
+              <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-2.5 text-amber-950">
+                <span className="font-semibold">Founder feedback ({wf.approvedByName || 'Founder'}): </span>
+                {wf.founderFeedback}
+              </div>
+            )}
+          </div>
+        )}
+
+        {showSubmitBox && canEditResearch && (
+          <div className="bg-blue-50/60 border border-blue-200 rounded-lg p-3 flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={submittingNote}
+              onChange={(e) => setSubmittingNote(e.target.value)}
+              placeholder="Optional summary note for founder (e.g., Added 3 JCI hospitals with quotes)..."
+              className="flex-1 px-3 py-1.5 text-xs bg-white border border-blue-200 rounded-md"
+            />
+            <button
+              type="button"
+              disabled={savingFlow}
+              onClick={() => void handleSubmitApproval()}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-[#1d4ed8] rounded-md hover:bg-blue-800 disabled:opacity-45 cursor-pointer"
+            >
+              {savingFlow && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>Send for Review</span>
+            </button>
+          </div>
+        )}
+
+        {isFounder && approvalStatus === 'submitted' && (
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <input
+              type="text"
+              value={founderNote}
+              onChange={(e) => setFounderNote(e.target.value)}
+              placeholder="Optional approval note or revision instructions..."
+              className="flex-1 px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+            />
+            <button
+              type="button"
+              disabled={savingFlow}
+              onClick={() => void handleFounderDecision('approved')}
+              className="px-3.5 py-1.5 text-xs font-medium text-white bg-emerald-700 rounded-md hover:bg-emerald-800 disabled:opacity-45 cursor-pointer"
+            >
+              Approve Step
+            </button>
+            <button
+              type="button"
+              disabled={savingFlow}
+              onClick={() => void handleFounderDecision('revisions_requested')}
+              className="px-3.5 py-1.5 text-xs font-medium text-red-800 bg-red-50 border border-red-200 rounded-md hover:bg-red-100 disabled:opacity-45 cursor-pointer"
+            >
+              Request Revisions
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Cross-Workflow Verification Check Badges (Research & Financial Setup) */}

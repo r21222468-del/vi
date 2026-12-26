@@ -1,11 +1,11 @@
 import React, { useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { GripVertical, Kanban, List, Plus, Trash2 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../contexts/WorkspaceContext';
 import { formatErrorMessage } from '../lib/firebase';
 import { deleteProjectDoc, saveTaskItem } from '../services/firestoreService';
 import { CommentThread } from '../components/CommentThread';
-import { EmptyState, PageHeader } from '../components/ui';
+import { ConfirmDialog, EmptyState, PageHeader } from '../components/ui';
 import type { TaskItem, TaskPriority, TaskStatus } from '../types/models';
 
 const STATUSES: TaskStatus[] = ['Todo', 'In Progress', 'In Review', 'Done'];
@@ -20,6 +20,10 @@ export function TasksView() {
   const [dueDate, setDueDate] = useState('');
   const [selected, setSelected] = useState<TaskItem | null>(null);
   const [saving, setSaving] = useState(false);
+  const [viewMode, setViewMode] = useState<'board' | 'table'>('board');
+  const [dragTaskId, setDragTaskId] = useState<string | null>(null);
+  const [dropCol, setDropCol] = useState<TaskStatus | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<TaskItem | null>(null);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,7 +52,7 @@ export function TasksView() {
   };
 
   const changeStatus = async (task: TaskItem, status: TaskStatus) => {
-    if (!member || !canEditResearch) return;
+    if (!member || !canEditResearch || task.status === status) return;
     try {
       await saveTaskItem(
         member,
@@ -69,11 +73,48 @@ export function TasksView() {
     }
   };
 
+  const handleDropOnColumn = (status: TaskStatus) => {
+    setDropCol(null);
+    if (!dragTaskId) return;
+    const task = tasks.find((t) => t.id === dragTaskId);
+    setDragTaskId(null);
+    if (task) void changeStatus(task, status);
+  };
+
+  const priorityTone = (p: TaskPriority) =>
+    p === 'High'
+      ? 'bg-red-50 text-red-800 border-red-200'
+      : p === 'Medium'
+        ? 'bg-amber-50 text-amber-800 border-amber-200'
+        : 'bg-slate-50 text-slate-600 border-slate-200';
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Tasks & Collaboration"
-        description="Assign validation actions across founders and researchers with real-time status updates and inline comments."
+        description="Drag tasks across Kanban stages or switch to table view. Real-time updates sync to the whole team."
+        actions={
+          <div className="flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setViewMode('board')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                viewMode === 'board' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Kanban className="w-3.5 h-3.5" /> Board
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
+                viewMode === 'table' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" /> Table
+            </button>
+          </div>
+        }
       />
 
       {canEditResearch && (
@@ -116,55 +157,134 @@ export function TasksView() {
         />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {STATUSES.map((status) => {
-              const col = tasks.filter((t) => t.status === status);
-              return (
-                <div key={status} className="bg-slate-100/80 border border-slate-200 rounded-lg p-3 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs font-semibold text-slate-700 px-1">
-                    <span>{status}</span>
-                    <span className="font-mono text-slate-500">{col.length}</span>
+          {viewMode === 'board' ? (
+            <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {STATUSES.map((status) => {
+                const col = tasks.filter((t) => t.status === status);
+                const isOver = dropCol === status;
+                return (
+                  <div
+                    key={status}
+                    onDragOver={(e) => {
+                      if (!canEditResearch) return;
+                      e.preventDefault();
+                      setDropCol(status);
+                    }}
+                    onDragLeave={() => setDropCol((prev) => (prev === status ? null : prev))}
+                    onDrop={() => handleDropOnColumn(status)}
+                    className={`rounded-lg border p-3 space-y-2.5 min-h-[160px] transition-colors ${
+                      isOver ? 'bg-blue-50 border-[#1d4ed8] border-dashed' : 'bg-slate-100/80 border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs font-semibold text-slate-700 px-1">
+                      <span>{status}</span>
+                      <span className="font-mono text-slate-500">{col.length}</span>
+                    </div>
+                    {col.map((task) => (
+                      <div
+                        key={task.id}
+                        draggable={canEditResearch}
+                        onDragStart={() => setDragTaskId(task.id)}
+                        onDragEnd={() => {
+                          setDragTaskId(null);
+                          setDropCol(null);
+                        }}
+                        onClick={() => setSelected(task)}
+                        className={`bg-white border rounded-md p-3 cursor-pointer ${
+                          selected?.id === task.id ? 'border-[#1d4ed8] ring-1 ring-[#1d4ed8]/20' : 'border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-[10px] font-mono">
+                            {canEditResearch && <GripVertical className="w-3.5 h-3.5 text-slate-300 cursor-grab shrink-0" />}
+                            <span className={`px-1.5 py-0.5 rounded border font-semibold ${priorityTone(task.priority)}`}>
+                              {task.priority}
+                            </span>
+                            <span className="text-slate-500 truncate">{task.assigneeName || 'Unassigned'}</span>
+                          </div>
+                          {task.dueDate && <span className="text-[10px] font-mono text-slate-400 shrink-0">{task.dueDate}</span>}
+                        </div>
+                        <div className="mt-1.5 text-sm font-medium text-slate-900">{task.title}</div>
+                        {canEditResearch && (
+                          <div className="mt-2 flex items-center justify-between gap-2" onClick={(e) => e.stopPropagation()}>
+                            <select
+                              aria-label={`Status for ${task.title}`}
+                              value={task.status}
+                              onChange={(e) => void changeStatus(task, e.target.value as TaskStatus)}
+                              className="text-xs border border-slate-200 rounded px-2 py-1 bg-white"
+                            >
+                              {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+                            </select>
+                            {isFounder && (
+                              <button
+                                type="button"
+                                aria-label={`Delete task ${task.title}`}
+                                onClick={() => setDeleteTarget(task)}
+                                className="text-slate-400 hover:text-red-700 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ))}
                   </div>
-                  {col.map((task) => (
-                    <div
+                );
+              })}
+            </div>
+          ) : (
+            <div className="lg:col-span-8 bg-white border border-slate-200 rounded-lg overflow-x-auto">
+              <table className="w-full text-xs border-collapse min-w-[540px]">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <th className="py-3 px-4 text-left font-medium">Task</th>
+                    <th className="py-3 px-3 text-left font-medium">Priority</th>
+                    <th className="py-3 px-3 text-left font-medium">Status</th>
+                    <th className="py-3 px-3 text-left font-medium">Assignee</th>
+                    <th className="py-3 px-3 text-left font-medium">Due</th>
+                    <th className="py-3 px-4 text-right font-medium">Delete</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tasks.map((task) => (
+                    <tr
                       key={task.id}
                       onClick={() => setSelected(task)}
-                      className={`bg-white border rounded-md p-3 cursor-pointer ${
-                        selected?.id === task.id ? 'border-[#1d4ed8]' : 'border-slate-200 hover:border-slate-300'
-                      }`}
+                      className={`border-b border-slate-100 cursor-pointer ${selected?.id === task.id ? 'bg-blue-50/50' : 'hover:bg-slate-50'}`}
                     >
-                      <div className="text-xs text-slate-500">
-                        {task.priority} · {task.assigneeName || 'Unassigned'} {task.dueDate ? `· ${task.dueDate}` : ''}
-                      </div>
-                      <div className="mt-1 text-sm font-medium text-slate-900">{task.title}</div>
-                      {canEditResearch && (
-                        <div className="mt-2 flex items-center justify-between gap-2" onClick={(e) => e.stopPropagation()}>
-                          <select
-                            aria-label={`Status for ${task.title}`}
-                            value={task.status}
-                            onChange={(e) => void changeStatus(task, e.target.value as TaskStatus)}
-                            className="text-xs border border-slate-200 rounded px-2 py-1 bg-white"
-                          >
-                            {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-                          </select>
-                          {isFounder && member && (
-                            <button
-                              type="button"
-                              aria-label={`Delete task ${task.title}`}
-                              onClick={() => void deleteProjectDoc(member, 'tasks', task.id, task.title).then(() => pushToast('Task deleted.', 'success'))}
-                              className="text-slate-400 hover:text-red-700 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                      <td className="py-3 px-4 font-semibold text-slate-900">{task.title}</td>
+                      <td className="py-3 px-3">
+                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-mono ${priorityTone(task.priority)}`}>
+                          {task.priority}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
+                        <select
+                          aria-label={`Status for ${task.title}`}
+                          disabled={!canEditResearch}
+                          value={task.status}
+                          onChange={(e) => void changeStatus(task, e.target.value as TaskStatus)}
+                          className="text-xs border border-slate-200 rounded px-2 py-1 bg-white"
+                        >
+                          {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+                        </select>
+                      </td>
+                      <td className="py-3 px-3 text-slate-600">{task.assigneeName || '—'}</td>
+                      <td className="py-3 px-3 font-mono text-slate-600">{task.dueDate || '—'}</td>
+                      <td className="py-3 px-4 text-right" onClick={(e) => e.stopPropagation()}>
+                        {isFounder && (
+                          <button type="button" aria-label={`Delete task ${task.title}`} onClick={() => setDeleteTarget(task)} className="text-slate-400 hover:text-red-700 cursor-pointer">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
                   ))}
-                </div>
-              );
-            })}
-          </div>
+                </tbody>
+              </table>
+            </div>
+          )}
 
           <div className="lg:col-span-4">
             {selected ? (
@@ -182,6 +302,28 @@ export function TasksView() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete task?"
+        message={`Remove "${deleteTarget?.title}" from Tasks & Collaboration?`}
+        confirmLabel="Delete"
+        tone="danger"
+        onConfirm={async () => {
+          if (!member || !deleteTarget) return;
+          try {
+            await deleteProjectDoc(member, 'tasks', deleteTarget.id, deleteTarget.title);
+            if (selected?.id === deleteTarget.id) setSelected(null);
+            pushToast('Task deleted.', 'success');
+          } catch (err) {
+            pushToast(formatErrorMessage(err), 'error');
+          } finally {
+            setDeleteTarget(null);
+          }
+        }}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }
+

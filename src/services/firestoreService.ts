@@ -1035,3 +1035,275 @@ export async function markNotificationRead(notifId: string): Promise<void> {
     handleFirestoreError(error, OperationType.UPDATE, `projects/${PROJECT_ID}/notifications/${notifId}`);
   }
 }
+
+export async function saveValueChainState(params: {
+  actor: TeamMember;
+  corridorId: string;
+  overrides: Record<string, number>;
+  locked: boolean;
+  lockedBy?: string;
+  lockedByName?: string;
+}): Promise<void> {
+  const { actor, corridorId, overrides, locked, lockedBy, lockedByName } = params;
+  const cleanOverrides: Record<string, number> = {};
+  Object.entries(overrides).slice(0, 80).forEach(([k, v]) => {
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      cleanOverrides[k] = Math.min(100, Math.max(0, Math.round(v)));
+    }
+  });
+  const payload: Record<string, unknown> = {
+    projectId: PROJECT_ID,
+    corridorId,
+    overrides: cleanOverrides,
+    locked: Boolean(locked),
+    updatedBy: actor.uid,
+    updatedByName: actor.displayName.slice(0, 120),
+    updatedAt: serverTimestamp(),
+  };
+  if (locked) {
+    payload.lockedBy = (lockedBy || actor.uid).slice(0, 128);
+    payload.lockedByName = (lockedByName || actor.displayName).slice(0, 120);
+  }
+  try {
+    await setDoc(projDoc('valueChainState', corridorId), payload);
+    await logActivity({
+      actor,
+      action: locked ? 'Locked Value Chain baseline' : 'Updated shared Value Chain baseline',
+      recordType: 'valueChainState',
+      recordName: corridorId,
+      newValue: `${Object.keys(cleanOverrides).length} custom slider(s) · ${locked ? 'Locked' : 'Unlocked'}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `projects/${PROJECT_ID}/valueChainState/${corridorId}`);
+  }
+}
+
+export async function assignStepOwner(params: {
+  actor: TeamMember;
+  stepId: string;
+  ownerUid: string;
+  ownerName: string;
+  existingStatus?: string;
+}): Promise<void> {
+  const { actor, stepId, ownerUid, ownerName, existingStatus } = params;
+  const nextStatus =
+    ownerUid && (!existingStatus || existingStatus === 'unassigned')
+      ? 'in_progress'
+      : ownerUid
+        ? existingStatus
+        : 'unassigned';
+  try {
+    await setDoc(
+      projDoc('stepWorkflow', stepId),
+      {
+        projectId: PROJECT_ID,
+        stepId,
+        ownerUid: ownerUid.slice(0, 128),
+        ownerName: ownerName.slice(0, 120),
+        approvalStatus: nextStatus,
+        updatedBy: actor.uid,
+        updatedByName: actor.displayName.slice(0, 120),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    await logActivity({
+      actor,
+      action: 'Assigned step owner',
+      recordType: 'stepWorkflow',
+      recordName: stepId,
+      newValue: ownerName || 'Unassigned',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `projects/${PROJECT_ID}/stepWorkflow/${stepId}`);
+  }
+}
+
+export async function createNotification(params: {
+  recipientUid: string;
+  actorName: string;
+  message: string;
+}): Promise<void> {
+  const id = makeSafeId('ntf');
+  try {
+    await setDoc(projDoc('notifications', id), {
+      projectId: PROJECT_ID,
+      recipientUid: params.recipientUid.slice(0, 128),
+      message: params.message.trim().slice(0, 300),
+      actorName: params.actorName.slice(0, 120),
+      read: false,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking notification failure should not revert primary workflow update
+  }
+}
+
+export async function setStepDueDate(params: {
+  actor: TeamMember;
+  stepId: string;
+  dueDate: string;
+  existingStatus?: string;
+}): Promise<void> {
+  const { actor, stepId, dueDate, existingStatus } = params;
+  try {
+    await setDoc(
+      projDoc('stepWorkflow', stepId),
+      {
+        projectId: PROJECT_ID,
+        stepId,
+        dueDate: dueDate.trim().slice(0, 20),
+        approvalStatus: existingStatus || 'unassigned',
+        updatedBy: actor.uid,
+        updatedByName: actor.displayName.slice(0, 120),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    await logActivity({
+      actor,
+      action: 'Updated step due date',
+      recordType: 'stepWorkflow',
+      recordName: stepId,
+      newValue: dueDate || 'Cleared',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `projects/${PROJECT_ID}/stepWorkflow/${stepId}`);
+  }
+}
+
+export async function submitStepForApproval(params: {
+  actor: TeamMember;
+  stepId: string;
+  submissionNote: string;
+  hasExistingDoc: boolean;
+  founderUids?: string[];
+}): Promise<void> {
+  const { actor, stepId, submissionNote, hasExistingDoc, founderUids } = params;
+  const fields = {
+    approvalStatus: 'submitted',
+    submissionNote: submissionNote.trim().slice(0, 1000),
+    submittedBy: actor.uid,
+    submittedByName: actor.displayName.slice(0, 120),
+    updatedBy: actor.uid,
+    updatedByName: actor.displayName.slice(0, 120),
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    if (hasExistingDoc) {
+      await updateDoc(projDoc('stepWorkflow', stepId), fields);
+    } else {
+      await setDoc(projDoc('stepWorkflow', stepId), {
+        projectId: PROJECT_ID,
+        stepId,
+        ...fields,
+      });
+    }
+    await logActivity({
+      actor,
+      action: 'Submitted step for founder approval',
+      recordType: 'stepWorkflow',
+      recordName: stepId,
+      newValue: 'Submitted',
+    });
+    if (founderUids && founderUids.length > 0) {
+      await Promise.all(
+        founderUids
+          .filter((uid) => uid !== actor.uid)
+          .map((uid) =>
+            createNotification({
+              recipientUid: uid,
+              actorName: actor.displayName,
+              message: `${actor.displayName} submitted ${stepId.replace('-', ' ')} for founder review.`,
+            })
+          )
+      );
+    }
+  } catch (error) {
+    handleFirestoreError(error, hasExistingDoc ? OperationType.UPDATE : OperationType.CREATE, `projects/${PROJECT_ID}/stepWorkflow/${stepId}`);
+  }
+}
+
+export async function reviewStepApproval(params: {
+  actor: TeamMember;
+  stepId: string;
+  decision: 'approved' | 'revisions_requested';
+  founderFeedback: string;
+  notifyUid?: string;
+}): Promise<void> {
+  const { actor, stepId, decision, founderFeedback, notifyUid } = params;
+  try {
+    await setDoc(
+      projDoc('stepWorkflow', stepId),
+      {
+        projectId: PROJECT_ID,
+        stepId,
+        approvalStatus: decision,
+        founderFeedback: founderFeedback.trim().slice(0, 1000),
+        approvedBy: actor.uid,
+        approvedByName: actor.displayName.slice(0, 120),
+        updatedBy: actor.uid,
+        updatedByName: actor.displayName.slice(0, 120),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    await logActivity({
+      actor,
+      action: decision === 'approved' ? 'Approved step' : 'Requested step revisions',
+      recordType: 'stepWorkflow',
+      recordName: stepId,
+      newValue: decision,
+    });
+    if (notifyUid && notifyUid !== actor.uid) {
+      await createNotification({
+        recipientUid: notifyUid,
+        actorName: actor.displayName,
+        message:
+          decision === 'approved'
+            ? `${actor.displayName} approved ${stepId.replace('-', ' ')}.`
+            : `${actor.displayName} requested revisions on ${stepId.replace('-', ' ')}.`,
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `projects/${PROJECT_ID}/stepWorkflow/${stepId}`);
+  }
+}
+
+export async function saveWorkspaceConfig(params: {
+  actor: TeamMember;
+  configType: 'hospital_scorecards' | 'market_matrix' | 'hospital_slas' | 'pilot_gates' | 'compliance_checks';
+  payload: unknown;
+}): Promise<void> {
+  const { actor, configType, payload } = params;
+  const payloadJson = JSON.stringify(payload);
+  if (payloadJson.length > 59000) {
+    throw new Error('Configuration payload is too large to save.');
+  }
+  const actionMap = {
+    hospital_scorecards: 'Updated hospital scorecards',
+    market_matrix: 'Updated market priority matrix',
+    hospital_slas: 'Updated hospital quote SLAs',
+    pilot_gates: 'Updated pilot launch gates',
+    compliance_checks: 'Updated jurisdiction compliance checklist',
+  };
+  try {
+    await setDoc(projDoc('workspaceConfigs', configType), {
+      projectId: PROJECT_ID,
+      configType,
+      payloadJson,
+      updatedBy: actor.uid,
+      updatedByName: actor.displayName.slice(0, 120),
+      updatedAt: serverTimestamp(),
+    });
+    await logActivity({
+      actor,
+      action: actionMap[configType],
+      recordType: 'workspaceConfigs',
+      recordName: configType,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `projects/${PROJECT_ID}/workspaceConfigs/${configType}`);
+  }
+}
+
